@@ -437,6 +437,8 @@ const app = {
         form.classList.add('hidden');
         formErr.classList.add('hidden');
         form.reset();
+        this.togglePasswordVisibility('reset-new-password', document.getElementById('toggle-reset-new-password'), true);
+        this.togglePasswordVisibility('reset-confirm-password', document.getElementById('toggle-reset-confirm-password'), true);
 
         const params = new URLSearchParams(window.location.search);
         const token = (params.get('token') || '').trim();
@@ -458,6 +460,24 @@ const app = {
             invalidMsg.textContent = err.message || 'This password reset link is invalid, expired, or has already been used.';
             invalidBox.classList.remove('hidden');
         }
+    },
+
+    togglePasswordVisibility(inputId, btnEl, forceHide = false) {
+        const input = document.getElementById(inputId);
+        if (!input || !btnEl) return;
+
+        const show = forceHide ? false : input.type === 'password';
+        input.type = show ? 'text' : 'password';
+
+        const openIcon = btnEl.querySelector('[data-eye-open]');
+        const closedIcon = btnEl.querySelector('[data-eye-closed]');
+        if (openIcon) openIcon.classList.toggle('hidden', show);
+        if (closedIcon) closedIcon.classList.toggle('hidden', !show);
+
+        const label = show ? 'Hide password' : 'Show password';
+        btnEl.setAttribute('aria-label', label);
+        btnEl.setAttribute('aria-pressed', show ? 'true' : 'false');
+        btnEl.setAttribute('title', label);
     },
 
     async handleForgotPassword(e) {
