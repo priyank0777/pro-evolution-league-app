@@ -12,8 +12,16 @@ from app.auth import (
 from app.cache import clear_all_cache, invalidate, invalidate_prefix
 from app.database import get_db
 from app.models import Match, MatchStat, MatchStatus, Team, User
-from app.routers.matches import serialize_match
 from app.routers.teams import serialize_team
+from app.serializers import serialize_match
+from app.services.bot_webhook import (
+    emit_match_accepted,
+    emit_match_disputed,
+    emit_matchweek_complete_if_done,
+    emit_matchweek_started,
+    emit_schedule_updated,
+    emit_season_reset,
+)
 from app.schemas import (
     AdminMatchOverrideIn,
     GenerateFixturesIn,
@@ -50,6 +58,7 @@ def admin_update_settings(
     db: Session = Depends(get_db),
 ):
     """Update system phase toggles, stat tracking switches, and matchweek settings."""
+    prev_settings = get_system_settings_model(db)
     updates = payload.model_dump(exclude_none=True)
     for key, val in updates.items():
         if isinstance(val, bool):
@@ -57,6 +66,7 @@ def admin_update_settings(
         else:
             update_system_setting(db, key, str(val))
     db.commit()
+    clear_all_cache()
 
     updated_settings = get_system_settings_model(db)
     if "matches_per_week" in updates:
@@ -75,7 +85,18 @@ def admin_update_settings(
 
     clear_all_cache()
     enforce_expired_match_deadlines(db)
-    return get_system_settings_model(db)
+    final_settings = get_system_settings_model(db)
+
+    if final_settings.season_live:
+        if final_settings.current_matchweek != prev_settings.current_matchweek:
+            emit_matchweek_started(db, final_settings.current_matchweek)
+        elif any(
+            k in updates
+            for k in ("matches_per_week", "week_end_day", "week_end_time_ist")
+        ):
+            emit_schedule_updated(db, final_settings.current_matchweek)
+
+    return final_settings
 
 
 @router.get("/users", response_model=List[UserOut])
@@ -203,6 +224,8 @@ def admin_generate_season_fixtures(
     db.commit()
     clear_all_cache()
     refresh_next_deadline(db)
+    emit_season_reset()
+    emit_matchweek_started(db, 1)
 
     max_mw = max((m.matchweek for m in matches), default=1)
     return {
@@ -287,6 +310,7 @@ def admin_override_match(
                 detail=f"User ID {st.user_id} is not a participant in this match.",
             )
 
+    was_final = match.status in (MatchStatus.ACCEPTED, MatchStatus.AUTO_DRAWN)
     now = datetime.now(timezone.utc)
     match.home_score = payload.home_score
     match.away_score = payload.away_score
@@ -317,5 +341,11 @@ def admin_override_match(
     invalidate("standings", "leaderboard")
     invalidate_prefix("matches:", "my_current:")
     refresh_next_deadline(db)
-    return serialize_match(db, match)
+    match_out = serialize_match(db, match)
+    if payload.status in (MatchStatus.ACCEPTED, MatchStatus.AUTO_DRAWN):
+        emit_match_accepted(db, match_out, is_update=was_final)
+        emit_matchweek_complete_if_done(db, match.matchweek)
+    elif payload.status == MatchStatus.DISPUTED:
+        emit_match_disputed(db, match_out)
+    return match_out
 

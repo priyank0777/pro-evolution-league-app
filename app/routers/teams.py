@@ -1,8 +1,13 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user, get_system_settings_model, get_user_team
+from app.auth import (
+    get_current_user,
+    get_system_settings_model,
+    get_user_team,
+    require_user_or_bot,
+)
 from app.cache import clear_all_cache
 from app.database import get_db
 from app.models import Team, User
@@ -24,7 +29,10 @@ def serialize_team(team: Team) -> TeamOut:
 
 
 @router.get("", response_model=List[TeamOut])
-def list_teams(db: Session = Depends(get_db)):
+def list_teams(
+    _: Optional[User] = Depends(require_user_or_bot),
+    db: Session = Depends(get_db),
+):
     """Return the Team Directory of all formed 2v2 teams, members, and leaders."""
     teams = db.query(Team).order_by(Team.id.asc()).all()
     return [serialize_team(t) for t in teams]

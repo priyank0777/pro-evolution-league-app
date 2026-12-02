@@ -342,6 +342,9 @@ def enforce_expired_match_deadlines(
     Also advances `current_matchweek` when the active matchweek's deadline passes.
     Returns the number of matches converted to AUTO_DRAWN.
     """
+    # Clear in-memory settings/match caches first so if the 24/7 bot already
+    # enforced this cutoff via NeonDB fallback, Render reads fresh DB state.
+    clear_all_cache()
     now = datetime.now(timezone.utc)
     query = db.query(Match).filter(Match.status == MatchStatus.PENDING)
 
@@ -350,6 +353,7 @@ def enforce_expired_match_deadlines(
 
     pending_matches = query.all()
     auto_drawn_count = 0
+    affected_matchweeks: set[int] = set()
 
     for match in pending_matches:
         deadline = _ensure_utc(match.deadline) if match.deadline is not None else None
@@ -361,6 +365,7 @@ def enforce_expired_match_deadlines(
             match.status = MatchStatus.AUTO_DRAWN
             match.verified_at = now
             auto_drawn_count += 1
+            affected_matchweeks.add(match.matchweek)
 
     advanced = (
         _advance_matchweek_if_expired(db, now)
@@ -373,6 +378,21 @@ def enforce_expired_match_deadlines(
         clear_all_cache()
 
     refresh_next_deadline(db)
+
+    if auto_drawn_count > 0 or advanced:
+        from app.services.bot_webhook import (
+            emit_matchweek_complete_if_done,
+            emit_matchweek_started,
+            emit_schedule_updated,
+        )
+
+        for mw in sorted(affected_matchweeks):
+            emit_schedule_updated(db, mw)
+            emit_matchweek_complete_if_done(db, mw)
+        if advanced:
+            new_mw = get_system_settings_model(db).current_matchweek
+            emit_matchweek_started(db, new_mw)
+
     return auto_drawn_count
 
 

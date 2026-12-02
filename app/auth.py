@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
+import hmac
 from typing import Dict, Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy import or_
@@ -13,6 +14,9 @@ from app.models import SystemSetting, Team, User
 from app.schemas import SystemSettingsOut, UserOut
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+oauth2_scheme_optional = OAuth2PasswordBearer(
+    tokenUrl="/api/auth/login", auto_error=False
+)
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -52,10 +56,8 @@ def serialize_user(db: Session, user: User) -> UserOut:
     )
 
 
-def get_current_user(
-    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
-) -> User:
-    """FastAPI dependency to validate the JWT Bearer token and load the active User."""
+def _decode_user_from_token(token: str, db: Session) -> User:
+    """Validate a JWT Bearer token and load the corresponding User."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -76,6 +78,34 @@ def get_current_user(
     if user is None:
         raise credentials_exception
     return user
+
+
+def get_current_user(
+    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
+) -> User:
+    """FastAPI dependency to validate the JWT Bearer token and load the active User."""
+    return _decode_user_from_token(token, db)
+
+
+def require_user_or_bot(
+    token: Optional[str] = Depends(oauth2_scheme_optional),
+    x_bot_secret: Optional[str] = Header(default=None, alias="X-Bot-Secret"),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Allow either an authenticated User JWT or a valid X-Bot-Secret service header."""
+    if (
+        x_bot_secret
+        and settings.BOT_WEBHOOK_SECRET
+        and hmac.compare_digest(x_bot_secret, settings.BOT_WEBHOOK_SECRET)
+    ):
+        return None
+    if token:
+        return _decode_user_from_token(token, db)
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def get_admin_user(current_user: User = Depends(get_current_user)) -> User:
