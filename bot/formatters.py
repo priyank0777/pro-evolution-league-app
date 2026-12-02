@@ -307,9 +307,9 @@ def format_match_submitted(
         for p in match.get("away_players", [])
     )
     return (
-        f"{prefix} — <b>Matchweek {mw}</b>\n\n"
-        f"<b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>\n\n"
-        f"👉 <b>Away Team ({away_tags}):</b> Please verify or dispute this score on the Web App."
+        f"{prefix} • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>\n"
+        f"👉 <b>Verify ({away_tags}):</b> Accept or dispute this score on the Web App."
     )
 
 
@@ -354,14 +354,14 @@ def format_match_accepted(
                 parts.append(f"🎯 {ast}")
             if parts:
                 p_tag = mention_player(ps, links_map)
-                stat_lines.append(f"• {p_tag}: {' | '.join(parts)}")
+                stat_lines.append(f"• {p_tag} — {' • '.join(parts)}")
 
     body = (
-        f"{prefix} — <b>Matchweek {mw}</b>\n\n"
-        f"🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>"
+        f"{prefix} • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>"
     )
     if stat_lines:
-        body += "\n\n<b>Player Stats:</b>\n" + "\n".join(stat_lines)
+        body += "\n<b>Player Stats</b>\n" + "\n".join(stat_lines)
     return body
 
 
@@ -375,8 +375,8 @@ def format_match_disputed(
     hs = match.get("home_score", 0)
     as_ = match.get("away_score", 0)
     return (
-        f"⚠️ <b>Match Result Disputed — Matchweek {mw}</b>\n\n"
-        f"<b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>\n"
+        f"⚠️ <b>Match Result Disputed</b> • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>\n"
         f"<i>Flagged for League Commissioner review.</i>"
     )
 
@@ -421,12 +421,12 @@ def format_my_fixtures(
         badge = _format_fixture_status_badge(m)
         dl = html.escape(format_ist_deadline(m.get("deadline")))
         blocks.append(
-            f"{side} vs <b>{opp_team}</b> — {badge}\n"
-            f"👥 Opponents: {opp_names}\n"
-            f"⏰ Deadline: {dl}"
+            f"<blockquote>{side} vs <b>{opp_team}</b> — {badge}\n"
+            f"👥 {opp_names}\n"
+            f"⏰ {dl}</blockquote>"
         )
 
-    return "\n\n".join(blocks)
+    return "\n".join(blocks)
 
 
 def format_h2h_card(
@@ -449,14 +449,12 @@ def format_h2h_card(
 
     if not pair_matches:
         return (
-            f"⚔️ <b>Head-to-Head</b>\n\n"
-            f"<b>{t1_name}</b> vs <b>{t2_name}</b>\n\n"
-            f"<i>No official completed matches between these teams yet.</i>"
+            f"⚔️ <b>Head-to-Head</b>\n"
+            f"<blockquote><b>{t1_name}</b>  vs  <b>{t2_name}</b>\n\n"
+            f"<i>No official completed matches between these teams yet.</i></blockquote>"
         )
 
     t1_wins = t2_wins = draws = t1_gf = t2_gf = 0
-    recent_lines: List[str] = []
-
     for m in pair_matches:
         hs = int(m.get("home_score") or 0)
         as_ = int(m.get("away_score") or 0)
@@ -473,20 +471,25 @@ def format_h2h_card(
         else:
             draws += 1
 
+    table_lines = [
+        "MW   Home         Scr  Away",
+        "─────────────────────────────────────",
+    ]
     for m in pair_matches[-5:]:
-        mw = m.get("matchweek", "?")
-        ht = html.escape(str(m.get("home_team_name", "")))
-        at = html.escape(str(m.get("away_team_name", "")))
-        hs = m.get("home_score", 0)
-        as_ = m.get("away_score", 0)
-        recent_lines.append(f"• MW{mw}: {ht} <code>{hs}-{as_}</code> {at}")
+        mw_str = f"W{int(m.get('matchweek') or 0):<2}"
+        ht_s = _trunc(str(m.get("home_team_name", "")), 11)
+        at_s = _trunc(str(m.get("away_team_name", "")), 11)
+        scr = f"{int(m.get('home_score') or 0)}-{int(m.get('away_score') or 0)}"
+        table_lines.append(f"{mw_str:<4} {ht_s:<11} {scr:^5} {at_s:<11}")
 
+    table_html = html.escape("\n".join(table_lines))
     return (
-        f"⚔️ <b>Head-to-Head</b> ({len(pair_matches)} Played)\n\n"
-        f"<b>{t1_name}</b> vs <b>{t2_name}</b>\n"
-        f"🏆 Wins: <b>{t1_wins}</b> — <b>{t2_wins}</b> (Draws: <b>{draws}</b>)\n"
-        f"⚽ Goals: <b>{t1_gf}</b> — <b>{t2_gf}</b>\n\n"
-        f"<b>Recent Meetings:</b>\n" + "\n".join(recent_lines)
+        f"⚔️ <b>Head-to-Head</b> • <i>{len(pair_matches)} Played</i>\n"
+        f"<blockquote><b>{t1_name}</b>  vs  <b>{t2_name}</b>\n"
+        f"🏆 Wins: <b>{t1_wins}</b> — <b>{t2_wins}</b>  •  🤝 Draws: <b>{draws}</b>\n"
+        f"⚽ Goals: <b>{t1_gf}</b> — <b>{t2_gf}</b></blockquote>\n"
+        f"<b>Recent Meetings</b>\n"
+        f"<pre>{table_html}</pre>"
     )
 
 
@@ -568,12 +571,42 @@ def format_matchweek_recap(
             potw_str = f"{p_mention} ({' | '.join(stat_bits)})"
 
     extra = f" • {auto_drawn_cnt} Auto-Draw(s)" if auto_drawn_cnt else ""
+    card_lines = [
+        f"🏟 Matches Played: <b>{len(accepted)}/{len(matches)}</b>{extra}",
+        f"⚽ Total Goals: <b>{total_goals}</b>",
+        f"💥 Biggest Win: {biggest_win_str}",
+        f"🌟 Player of the Week: {potw_str}",
+    ]
+
+    if track_gls:
+        max_gls = max((p["gls"] for p in agg_players.values()), default=0)
+        if max_gls > 0:
+            scorers = ", ".join(
+                mention_player(p, links_map)
+                for p in agg_players.values()
+                if p["gls"] == max_gls
+            )
+            scorer_str = f"{scorers} ({max_gls})"
+        else:
+            scorer_str = "<i>N/A</i>"
+        card_lines.append(f"🥇 Top Scorer (Week): {scorer_str}")
+
+    if track_ast:
+        max_ast = max((p["ast"] for p in agg_players.values()), default=0)
+        if max_ast > 0:
+            assisters = ", ".join(
+                mention_player(p, links_map)
+                for p in agg_players.values()
+                if p["ast"] == max_ast
+            )
+            assister_str = f"{assisters} ({max_ast})"
+        else:
+            assister_str = "<i>N/A</i>"
+        card_lines.append(f"🎯 Top Assister (Week): {assister_str}")
+
     return (
-        f"🏁 <b>Matchweek {matchweek} Complete!</b>\n\n"
-        f"🏟 Matches Played: <b>{len(accepted)}/{len(matches)}</b>{extra}\n"
-        f"⚽ Total Goals: <b>{total_goals}</b>\n"
-        f"💥 Biggest Win: {biggest_win_str}\n"
-        f"🌟 Player of the Week: {potw_str}"
+        f"🏁 <b>Matchweek {matchweek} Complete!</b>\n"
+        f"<blockquote>" + "\n".join(card_lines) + "</blockquote>"
     )
 
 

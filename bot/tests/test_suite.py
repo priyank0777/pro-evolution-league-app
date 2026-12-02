@@ -506,6 +506,28 @@ def test_bot_formatters_callbacks_and_scheduler() -> None:
     recap_all_draw = format_matchweek_recap(2, sample_matches, sys_cfg, links_map)
     assert "No decisive wins" in recap_all_draw
     assert "Player of the Week: <i>N/A</i>" in recap_all_draw
+    assert "Top Scorer (Week): <i>N/A</i>" in recap_all_draw
+    assert "Top Assister (Week): <i>N/A</i>" in recap_all_draw
+
+    recap_with_stats = format_matchweek_recap(
+        2,
+        [
+            {
+                **sample_matches[0],
+                "status": "accepted",
+                "home_score": 3,
+                "away_score": 1,
+                "player_stats": [
+                    {"user_id": 1, "user_name": "Alice", "efootball_username": "p1_ef", "total_points": 1500, "goals": 2, "assists": 1},
+                    {"user_id": 2, "user_name": "Bob", "efootball_username": "p2_ef", "total_points": 1200, "goals": 1, "assists": 2},
+                ],
+            }
+        ],
+        sys_cfg,
+        links_map,
+    )
+    assert "Top Scorer (Week): <a href=\"tg://user?id=555001\">Alice</a> (2)" in recap_with_stats
+    assert "Top Assister (Week): <a href=\"tg://user?id=555002\">Bob</a> (2)" in recap_with_stats
 
     h2h_empty = format_h2h_card(teams[0], teams[1], sample_matches)
     assert "No official completed matches" in h2h_empty

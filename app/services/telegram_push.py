@@ -298,9 +298,9 @@ def _format_submitted(
         for p in match.get("away_players", [])
     )
     return (
-        f"{prefix} — <b>Matchweek {mw}</b>\n\n"
-        f"<b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>\n\n"
-        f"👉 <b>Away Team ({away_tags}):</b> Please verify or dispute this score on the Web App."
+        f"{prefix} • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>\n"
+        f"👉 <b>Verify ({away_tags}):</b> Accept or dispute this score on the Web App."
     )
 
 
@@ -344,14 +344,14 @@ def _format_accepted(
             if track_ast and ast > 0:
                 parts.append(f"🎯 {ast}")
             if parts:
-                stat_lines.append(f"• {_mention_player(ps, links_map)}: {' | '.join(parts)}")
+                stat_lines.append(f"• {_mention_player(ps, links_map)} — {' • '.join(parts)}")
 
     body = (
-        f"{prefix} — <b>Matchweek {mw}</b>\n\n"
-        f"🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>"
+        f"{prefix} • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>"
     )
     if stat_lines:
-        body += "\n\n<b>Player Stats:</b>\n" + "\n".join(stat_lines)
+        body += "\n<b>Player Stats</b>\n" + "\n".join(stat_lines)
     return body
 
 
@@ -362,8 +362,8 @@ def _format_disputed(match: Dict[str, Any]) -> str:
     hs = match.get("home_score", 0)
     as_ = match.get("away_score", 0)
     return (
-        f"⚠️ <b>Match Result Disputed — Matchweek {mw}</b>\n\n"
-        f"<b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b>\n"
+        f"⚠️ <b>Match Result Disputed</b> • <i>Matchweek {mw}</i>\n"
+        f"<blockquote>🏟 <b>{ht}</b>  <code>{hs} - {as_}</code>  <b>{at}</b></blockquote>\n"
         f"<i>Flagged for League Commissioner review.</i>"
     )
 
@@ -446,12 +446,42 @@ def _format_recap(
             potw_str = f"{p_mention} ({' | '.join(stat_bits)})"
 
     extra = f" • {auto_drawn_cnt} Auto-Draw(s)" if auto_drawn_cnt else ""
+    card_lines = [
+        f"🏟 Matches Played: <b>{len(accepted)}/{len(matches)}</b>{extra}",
+        f"⚽ Total Goals: <b>{total_goals}</b>",
+        f"💥 Biggest Win: {biggest_win_str}",
+        f"🌟 Player of the Week: {potw_str}",
+    ]
+
+    if track_gls:
+        max_gls = max((p["gls"] for p in agg_players.values()), default=0)
+        if max_gls > 0:
+            scorers = ", ".join(
+                _mention_player(p, links_map)
+                for p in agg_players.values()
+                if p["gls"] == max_gls
+            )
+            scorer_str = f"{scorers} ({max_gls})"
+        else:
+            scorer_str = "<i>N/A</i>"
+        card_lines.append(f"🥇 Top Scorer (Week): {scorer_str}")
+
+    if track_ast:
+        max_ast = max((p["ast"] for p in agg_players.values()), default=0)
+        if max_ast > 0:
+            assisters = ", ".join(
+                _mention_player(p, links_map)
+                for p in agg_players.values()
+                if p["ast"] == max_ast
+            )
+            assister_str = f"{assisters} ({max_ast})"
+        else:
+            assister_str = "<i>N/A</i>"
+        card_lines.append(f"🎯 Top Assister (Week): {assister_str}")
+
     return (
-        f"🏁 <b>Matchweek {matchweek} Complete!</b>\n\n"
-        f"🏟 Matches Played: <b>{len(accepted)}/{len(matches)}</b>{extra}\n"
-        f"⚽ Total Goals: <b>{total_goals}</b>\n"
-        f"💥 Biggest Win: {biggest_win_str}\n"
-        f"🌟 Player of the Week: {potw_str}"
+        f"🏁 <b>Matchweek {matchweek} Complete!</b>\n"
+        f"<blockquote>" + "\n".join(card_lines) + "</blockquote>"
     )
 
 
