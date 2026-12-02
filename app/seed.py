@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
@@ -50,9 +51,13 @@ def seed_initial_data(db: Session) -> None:
         .first()
     )
     if not admin_user:
+        has_admin_email = bool(settings.ADMIN_EMAIL)
         admin_user = User(
             name=settings.ADMIN_NAME,
             efootball_username=settings.ADMIN_EFOOTBALL_USERNAME,
+            email=settings.ADMIN_EMAIL or None,
+            email_verified=has_admin_email,
+            email_verified_at=datetime.now(timezone.utc) if has_admin_email else None,
             hashed_password=hash_password(settings.ADMIN_PASSWORD),
             is_admin=True,
         )
@@ -61,6 +66,10 @@ def seed_initial_data(db: Session) -> None:
         # Ensure existing configured admin retains admin privileges
         if not admin_user.is_admin:
             admin_user.is_admin = True
+        if settings.ADMIN_EMAIL and not admin_user.email:
+            admin_user.email = settings.ADMIN_EMAIL
+            admin_user.email_verified = True
+            admin_user.email_verified_at = datetime.now(timezone.utc)
 
     db.commit()
 

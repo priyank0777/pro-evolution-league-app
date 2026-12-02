@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.database import Base, SessionLocal, engine
+from app.database import Base, SessionLocal, engine, ensure_schema_updates
 from app.routers import admin, auth, matches, preferences, standings, teams
 from app.seed import seed_initial_data
 from app.services.scheduler import enforce_expired_match_deadlines
@@ -18,6 +18,7 @@ STATIC_DIR = BASE_DIR / "static"
 async def lifespan(app: FastAPI):
     """Initialize database schema, seed Admin + SystemSettings, and enforce expired match deadlines on startup."""
     Base.metadata.create_all(bind=engine)
+    ensure_schema_updates()
     db = SessionLocal()
     try:
         seed_initial_data(db)
@@ -61,6 +62,9 @@ def health_check():
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/forgot-password", include_in_schema=False)
+@app.get("/reset-password", include_in_schema=False)
+@app.get("/verify-email", include_in_schema=False)
 def serve_spa():
     """Serve the Single Page Application (SPA) frontend."""
     return FileResponse(str(STATIC_DIR / "index.html"))

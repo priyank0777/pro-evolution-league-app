@@ -13,12 +13,53 @@ const app = {
     allMatchesCache: [],
     selectedFixtureMw: 'all',
 
+    resetToken: null,
+
     // -----------------------------------------------------------------------
     // Initialization & API Helper
     // -----------------------------------------------------------------------
     async init() {
+        window.addEventListener('popstate', () => this.handleRouteChange());
         await this.fetchPublicSettings();
+
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+            return;
+        }
+        if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+            return;
+        }
+        if (path === '/verify-email') {
+            await this.showVerifyEmailView(false);
+            return;
+        }
+
         if (this.token) {
+            try {
+                this.user = await this.api('/api/auth/me');
+                this.updateNavigationUI();
+                this.navigate('dashboard');
+            } catch (err) {
+                this.logout(false);
+            }
+        } else {
+            this.showAuthView();
+        }
+    },
+
+    async handleRouteChange() {
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+        } else if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+        } else if (path === '/verify-email') {
+            await this.showVerifyEmailView(false);
+        } else if (this.user) {
+            this.navigate(this.currentView || 'dashboard');
+        } else if (this.token) {
             try {
                 this.user = await this.api('/api/auth/me');
                 this.updateNavigationUI();
@@ -253,6 +294,9 @@ const app = {
 
         this.currentView = view;
         document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-verify-email').classList.add('hidden');
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
 
         const activeSection = document.getElementById(`view-${view}`);
@@ -303,13 +347,213 @@ const app = {
     },
 
     // -----------------------------------------------------------------------
-    // 1. Authentication View
+    // 1. Authentication & Password Recovery Views
     // -----------------------------------------------------------------------
-    showAuthView() {
+    isValidEmail(email) {
+        return /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(email);
+    },
+
+    validatePasswordPolicy(password) {
+        if (!password || password.length < 8) {
+            return 'Password must be at least 8 characters long.';
+        }
+        if (new TextEncoder().encode(password).length > 72) {
+            return 'Password must not exceed 72 bytes.';
+        }
+        if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+            return 'Password must include at least one letter and one number.';
+        }
+        return null;
+    },
+
+    showAuthView(showResetSuccess = false) {
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-verify-email').classList.add('hidden');
         document.getElementById('view-auth').classList.remove('hidden');
+
+        const banner = document.getElementById('login-reset-success-banner');
+        if (banner) {
+            if (showResetSuccess) {
+                banner.classList.remove('hidden');
+            } else {
+                banner.classList.add('hidden');
+            }
+        }
+
         this.updateNavigationUI();
         this.switchAuthTab('login');
+    },
+
+    goToLogin(showResetSuccess = false) {
+        if (window.location.pathname !== '/') {
+            window.history.pushState({}, '', '/');
+        }
+        this.showAuthView(showResetSuccess);
+    },
+
+    openForgotPasswordPage() {
+        this.showForgotPasswordView(true);
+    },
+
+    showForgotPasswordView(pushHistory = true) {
+        if (pushHistory && window.location.pathname !== '/forgot-password') {
+            window.history.pushState({}, '', '/forgot-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-verify-email').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+
+        document.getElementById('forgot-email-error').classList.add('hidden');
+        document.getElementById('forgot-confirmation').classList.add('hidden');
+        document.getElementById('form-forgot-password').reset();
+    },
+
+    async showResetPasswordView(pushHistory = true) {
+        if (pushHistory && window.location.pathname !== '/reset-password') {
+            window.history.pushState({}, '', '/reset-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-verify-email').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+
+        const loadingBox = document.getElementById('reset-loading-box');
+        const invalidBox = document.getElementById('reset-invalid-box');
+        const invalidMsg = document.getElementById('reset-invalid-message');
+        const form = document.getElementById('form-reset-password');
+        const formErr = document.getElementById('reset-form-error');
+
+        loadingBox.classList.remove('hidden');
+        invalidBox.classList.add('hidden');
+        form.classList.add('hidden');
+        formErr.classList.add('hidden');
+        form.reset();
+
+        const params = new URLSearchParams(window.location.search);
+        const token = (params.get('token') || '').trim();
+        this.resetToken = token;
+
+        if (!token) {
+            loadingBox.classList.add('hidden');
+            invalidMsg.textContent = 'Missing password reset token. Please request a new reset link.';
+            invalidBox.classList.remove('hidden');
+            return;
+        }
+
+        try {
+            await this.api(`/api/auth/reset-password/validate?token=${encodeURIComponent(token)}`);
+            loadingBox.classList.add('hidden');
+            form.classList.remove('hidden');
+        } catch (err) {
+            loadingBox.classList.add('hidden');
+            invalidMsg.textContent = err.message || 'This password reset link is invalid, expired, or has already been used.';
+            invalidBox.classList.remove('hidden');
+        }
+    },
+
+    async handleForgotPassword(e) {
+        e.preventDefault();
+        const emailInput = document.getElementById('forgot-email');
+        const errorEl = document.getElementById('forgot-email-error');
+        const confirmEl = document.getElementById('forgot-confirmation');
+        const submitBtn = document.getElementById('forgot-submit-btn');
+
+        const email = emailInput.value.trim().toLowerCase();
+        errorEl.classList.add('hidden');
+        confirmEl.classList.add('hidden');
+
+        if (!this.isValidEmail(email)) {
+            errorEl.textContent = 'Please enter a valid email address.';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        const origText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-60', 'cursor-wait');
+        submitBtn.textContent = 'Sending Reset Link...';
+
+        try {
+            const res = await this.api('/api/auth/forgot-password', {
+                method: 'POST',
+                body: JSON.stringify({ email }),
+            });
+            confirmEl.textContent = res.detail;
+            confirmEl.classList.remove('hidden');
+            this.toast('Reset request submitted. Check your email inbox.', 'success');
+        } catch (err) {
+            errorEl.textContent = err.message || 'Unable to process request. Please try again.';
+            errorEl.classList.remove('hidden');
+            this.toast(err.message, 'error');
+        } finally {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-wait');
+            submitBtn.textContent = origText;
+        }
+    },
+
+    async handleResetPassword(e) {
+        e.preventDefault();
+        const newPassword = document.getElementById('reset-new-password').value;
+        const confirmPassword = document.getElementById('reset-confirm-password').value;
+        const errorEl = document.getElementById('reset-form-error');
+        const submitBtn = document.getElementById('reset-submit-btn');
+
+        errorEl.classList.add('hidden');
+
+        const policyError = this.validatePasswordPolicy(newPassword);
+        if (policyError) {
+            errorEl.textContent = policyError;
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        if (newPassword !== confirmPassword) {
+            errorEl.textContent = 'New password and confirm password do not match.';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        const origText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-60', 'cursor-wait');
+        submitBtn.textContent = 'Updating Password...';
+
+        try {
+            const res = await this.api('/api/auth/reset-password', {
+                method: 'POST',
+                body: JSON.stringify({
+                    token: this.resetToken,
+                    new_password: newPassword,
+                    confirm_password: confirmPassword,
+                }),
+            });
+            // Clear any existing session so the user signs in fresh with the new password
+            this.token = null;
+            this.user = null;
+            this.resetToken = null;
+            localStorage.removeItem('ef_jwt_token');
+
+            this.toast(res.detail || 'Password reset successful!', 'success');
+            this.goToLogin(true);
+        } catch (err) {
+            errorEl.textContent = err.message || 'Unable to reset password.';
+            errorEl.classList.remove('hidden');
+            this.toast(err.message, 'error');
+        } finally {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-wait');
+            submitBtn.textContent = origText;
+        }
     },
 
     switchAuthTab(mode) {
@@ -368,21 +612,116 @@ const app = {
         e.preventDefault();
         const name = document.getElementById('reg-name').value.trim();
         const username = document.getElementById('reg-username').value.trim();
+        const email = document.getElementById('reg-email').value.trim().toLowerCase();
         const password = document.getElementById('reg-password').value;
+
+        if (!this.isValidEmail(email)) {
+            this.toast('Please enter a valid email address.', 'error');
+            return;
+        }
 
         try {
             const res = await this.api('/api/auth/register', {
                 method: 'POST',
-                body: JSON.stringify({ name, efootball_username: username, password }),
+                body: JSON.stringify({ name, efootball_username: username, email, password }),
             });
             this.token = res.access_token;
             localStorage.setItem('ef_jwt_token', this.token);
             this.user = res.user;
-            this.toast('Account registered! Welcome to the 2v2 eFootball League.', 'success');
+            this.toast('Account registered! Check your email to verify your recovery address.', 'success');
             this.updateNavigationUI();
             this.navigate('dashboard');
         } catch (err) {
             this.toast(err.message, 'error');
+        }
+    },
+
+    async showVerifyEmailView(pushHistory = true) {
+        if (pushHistory && window.location.pathname !== '/verify-email') {
+            window.history.pushState({}, '', '/verify-email');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-verify-email').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+
+        const loadingBox = document.getElementById('verify-loading-box');
+        const successBox = document.getElementById('verify-success-box');
+        const successMsg = document.getElementById('verify-success-message');
+        const errorBox = document.getElementById('verify-error-box');
+        const errorMsg = document.getElementById('verify-error-message');
+
+        loadingBox.classList.remove('hidden');
+        successBox.classList.add('hidden');
+        errorBox.classList.add('hidden');
+
+        const params = new URLSearchParams(window.location.search);
+        const token = (params.get('token') || '').trim();
+        if (!token) {
+            loadingBox.classList.add('hidden');
+            errorMsg.textContent = 'Missing email verification token.';
+            errorBox.classList.remove('hidden');
+            return;
+        }
+
+        try {
+            const res = await this.api(`/api/auth/verify-email?token=${encodeURIComponent(token)}`);
+            loadingBox.classList.add('hidden');
+            successMsg.textContent = res.detail || 'Your email address has been verified.';
+            successBox.classList.remove('hidden');
+            if (this.token) {
+                try {
+                    this.user = await this.api('/api/auth/me');
+                } catch (_) {
+                    // Ignore stale session during standalone email verification
+                }
+            }
+        } catch (err) {
+            loadingBox.classList.add('hidden');
+            errorMsg.textContent = err.message || 'This email verification link is invalid or expired.';
+            errorBox.classList.remove('hidden');
+        }
+    },
+
+    async finishEmailVerification() {
+        if (window.location.pathname !== '/') {
+            window.history.pushState({}, '', '/');
+        }
+        if (this.token) {
+            try {
+                this.user = await this.api('/api/auth/me');
+                this.updateNavigationUI();
+                this.navigate('dashboard');
+                return;
+            } catch (_) {
+                this.logout(false);
+                return;
+            }
+        }
+        this.showAuthView();
+    },
+
+    async resendVerificationEmail(btnEl = null) {
+        const origText = btnEl ? btnEl.textContent : null;
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.classList.add('opacity-60', 'cursor-wait');
+            btnEl.textContent = 'Sending...';
+        }
+        try {
+            const res = await this.api('/api/auth/verify-email/resend', { method: 'POST' });
+            this.toast(res.detail || 'Verification email sent!', 'success');
+        } catch (err) {
+            this.toast(err.message, 'error');
+        } finally {
+            if (btnEl && btnEl.isConnected) {
+                btnEl.disabled = false;
+                btnEl.classList.remove('opacity-60', 'cursor-wait');
+                btnEl.textContent = origText;
+            }
         }
     },
 
@@ -398,14 +737,51 @@ const app = {
     // 2. User Dashboard View
     // -----------------------------------------------------------------------
     async loadDashboard() {
+        const bannerEl = document.getElementById('dashboard-email-verify-banner');
         const cardsEl = document.getElementById('dashboard-summary-cards');
         const listEl = document.getElementById('dashboard-fixtures-list');
+
+        if (bannerEl) {
+            if (!this.user.email) {
+                bannerEl.classList.remove('hidden');
+                bannerEl.innerHTML = `
+                    <div class="text-xs text-amber-200">
+                        <span class="font-bold">Account Recovery Not Configured:</span>
+                        Add and verify an email address so you can reset your password if you ever forget it.
+                    </div>
+                    <button onclick="app.openProfileModal()" class="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition">
+                        Add Recovery Email
+                    </button>
+                `;
+            } else if (!this.user.email_verified) {
+                bannerEl.classList.remove('hidden');
+                bannerEl.innerHTML = `
+                    <div class="text-xs text-amber-200">
+                        <span class="font-bold">Verify Your Email:</span>
+                        <span class="font-mono-num">${this.escapeHtml(this.user.email)}</span> is not verified yet. Verify it to enable Forgot Password recovery.
+                    </div>
+                    <button onclick="app.resendVerificationEmail(this)" class="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition">
+                        Resend Verification Email
+                    </button>
+                `;
+            } else {
+                bannerEl.classList.add('hidden');
+                bannerEl.innerHTML = '';
+            }
+        }
+
+        const emailLine = this.user.email
+            ? `${this.escapeHtml(this.user.email)} ${this.user.email_verified
+                ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">Verified</span>'
+                : '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold">Unverified</span>'}`
+            : '<span class="text-amber-400">No recovery email set</span>';
 
         cardsEl.innerHTML = `
             <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
                 <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Player Profile</p>
                 <p class="text-lg font-extrabold text-white mt-1">${this.escapeHtml(this.user.name)}</p>
                 <p class="text-xs text-emerald-400 font-mono-num mt-0.5">@${this.escapeHtml(this.user.efootball_username)}</p>
+                <p class="text-xs text-slate-400 mt-0.5 truncate">${emailLine}</p>
                 <p class="text-xs text-slate-400 mt-1">
                     <button onclick="app.openProfileModal()" class="text-emerald-400 hover:underline font-semibold">Edit Profile &rarr;</button>
                 </p>
@@ -1530,27 +1906,69 @@ const app = {
         document.getElementById('admin-user-count').textContent = `${nonAdminCount} Registered Players • ${users.length} Total Accounts`;
 
         const tbody = document.getElementById('admin-users-tbody');
-        tbody.innerHTML = users.map(u => `
+        tbody.innerHTML = users.map(u => {
+            const emailCell = u.email
+                ? `<div class="text-xs text-slate-300 truncate max-w-[180px]">${this.escapeHtml(u.email)}</div>
+                   <div>${u.email_verified
+                        ? '<span class="text-[10px] font-bold text-emerald-400">Verified</span>'
+                        : '<span class="text-[10px] font-bold text-amber-300">Unverified</span>'}</div>`
+                : '<span class="text-xs text-slate-500">Not set</span>';
+
+            return `
             <tr class="hover:bg-slate-800/40">
                 <td class="py-3 px-4 font-mono-num text-xs text-slate-400">#${u.id}</td>
                 <td class="py-3 px-4 font-bold text-white">${this.escapeHtml(u.name)}</td>
                 <td class="py-3 px-4 font-mono-num text-emerald-400">@${this.escapeHtml(u.efootball_username)}</td>
+                <td class="py-3 px-4">${emailCell}</td>
                 <td class="py-3 px-4">
                     ${u.is_admin
                         ? '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs font-bold">Admin</span>'
                         : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">Player</span>'}
                 </td>
                 <td class="py-3 px-4 text-xs text-slate-300">${this.escapeHtml(u.team_name || '—')}</td>
-                <td class="py-3 px-4 text-right">
+                <td class="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
                     ${!u.is_admin ? `
+                        <button onclick="app.adminGenerateRecoveryLink(${u.id}, '${this.escapeHtml(u.efootball_username)}')"
+                            class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition">
+                            Recovery Link
+                        </button>
                         <button onclick="app.adminDeleteUser(${u.id}, '${this.escapeHtml(u.name)}')"
-                            class="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
+                            class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
                             Delete
                         </button>
                     ` : '<span class="text-xs text-slate-600">Protected</span>'}
                 </td>
             </tr>
-        `).join('');
+        `;
+        }).join('');
+    },
+
+    async adminGenerateRecoveryLink(userId, username) {
+        try {
+            const res = await this.api(`/api/admin/users/${userId}/recovery-link`, { method: 'POST' });
+            const banner = document.getElementById('admin-recovery-link-banner');
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <p class="text-xs font-bold text-emerald-300">${this.escapeHtml(res.detail)}</p>
+                        <button onclick="document.getElementById('admin-recovery-link-banner').classList.add('hidden')"
+                            class="text-xs text-slate-400 hover:text-white">&times; Dismiss</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input id="admin-recovery-url-input" type="text" readonly value="${this.escapeHtml(res.recovery_url)}"
+                            class="flex-1 min-w-[220px] rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono-num text-emerald-300" />
+                        <button onclick="navigator.clipboard?.writeText(document.getElementById('admin-recovery-url-input').value); app.toast('Recovery link copied to clipboard.', 'info')"
+                            class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition">
+                            Copy Link
+                        </button>
+                    </div>
+                `;
+            }
+            this.toast(`One-time recovery link ready for @${username}.`, 'success');
+        } catch (err) {
+            this.toast(err.message, 'error');
+        }
     },
 
     async adminDeleteUser(userId, name) {
@@ -1570,6 +1988,7 @@ const app = {
         if (!this.user) return;
         document.getElementById('profile-name-input').value = this.user.name || '';
         document.getElementById('profile-efootball-input').value = this.user.efootball_username || '';
+        document.getElementById('profile-email-input').value = this.user.email || '';
         document.getElementById('modal-profile').classList.remove('hidden');
     },
 
@@ -1581,6 +2000,14 @@ const app = {
         event.preventDefault();
         const name = document.getElementById('profile-name-input').value.trim();
         const efootballUsername = document.getElementById('profile-efootball-input').value.trim();
+        const emailRaw = document.getElementById('profile-email-input').value.trim().toLowerCase();
+
+        if (emailRaw && !this.isValidEmail(emailRaw)) {
+            this.toast('Please enter a valid email address.', 'error');
+            return;
+        }
+
+        const previousEmail = (this.user.email || '').toLowerCase() || null;
 
         try {
             const updated = await this.api('/api/auth/me', {
@@ -1588,13 +2015,18 @@ const app = {
                 body: JSON.stringify({
                     name,
                     efootball_username: efootballUsername,
+                    email: emailRaw || null,
                 }),
             });
             this.user = updated;
             this.updateNavigationUI();
             this.closeProfileModal();
             await this.loadDashboard();
-            this.toast('Profile updated successfully.', 'success');
+            if ((updated.email || null) !== previousEmail && updated.email) {
+                this.toast('Profile updated! Check your inbox to verify your new email address.', 'success');
+            } else {
+                this.toast('Profile updated successfully.', 'success');
+            }
         } catch (err) {
             this.toast(err.message, 'error');
         }

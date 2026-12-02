@@ -6,13 +6,48 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.models import MatchStatus
 
 
+EMAIL_REGEX = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+def validate_email_format(value: str) -> str:
+    """Validate and normalize an email address to lowercase."""
+    cleaned = value.strip().lower()
+    if not cleaned or len(cleaned) > 255 or not EMAIL_REGEX.fullmatch(cleaned):
+        raise ValueError("Please enter a valid email address.")
+    return cleaned
+
+
+def validate_password_strength(password: str) -> str:
+    """Enforce password complexity policy and bcrypt 72-byte safety limit."""
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must not exceed 72 bytes.")
+    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+        raise ValueError("Password must include at least one letter and one number.")
+    return password
+
+
 # ---------------------------------------------------------------------------
 # Auth & User Schemas
 # ---------------------------------------------------------------------------
 class UserCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     efootball_username: str = Field(..., min_length=2, max_length=100)
+    email: Optional[str] = Field(default=None, max_length=255)
     password: str = Field(..., min_length=4, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_optional_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            return validate_email_format(stripped)
+        return value
 
 
 class UserLogin(BaseModel):
@@ -23,6 +58,7 @@ class UserLogin(BaseModel):
 class UserProfileUpdateIn(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=100)
     efootball_username: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    email: Optional[str] = Field(default=None, max_length=255)
 
     @field_validator("name", "efootball_username", mode="before")
     @classmethod
@@ -31,6 +67,47 @@ class UserProfileUpdateIn(BaseModel):
             return value.strip()
         return value
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_profile_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            return validate_email_format(stripped)
+        return value
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(..., max_length=255)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def check_email(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Please enter a valid email address.")
+        return validate_email_format(value)
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(..., min_length=16, max_length=512)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("token", mode="before")
+    @classmethod
+    def strip_token(cls, value: str) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_policy(cls, value: str) -> str:
+        return validate_password_strength(value)
+
 
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -38,6 +115,8 @@ class UserOut(BaseModel):
     id: int
     name: str
     efootball_username: str
+    email: Optional[str] = None
+    email_verified: bool = False
     is_admin: bool
     created_at: datetime
     team_id: Optional[int] = None

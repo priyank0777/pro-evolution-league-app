@@ -45,6 +45,8 @@ def serialize_user(db: Session, user: User) -> UserOut:
         id=user.id,
         name=user.name,
         efootball_username=user.efootball_username,
+        email=user.email,
+        email_verified=bool(user.email_verified),
         is_admin=user.is_admin,
         created_at=user.created_at,
         team_id=team.id if team else None,

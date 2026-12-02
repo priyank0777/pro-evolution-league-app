@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -10,8 +10,10 @@ from app.auth import (
     update_system_setting,
 )
 from app.cache import clear_all_cache, invalidate, invalidate_prefix
+from app.config import settings
 from app.database import get_db
 from app.models import Match, MatchStat, MatchStatus, Team, User
+from app.routers.auth import resolve_base_url
 from app.routers.matches import serialize_match
 from app.routers.teams import serialize_team
 from app.schemas import (
@@ -23,6 +25,7 @@ from app.schemas import (
     UserOut,
 )
 from app.services.matchmaking import run_partner_matchmaking
+from app.services.password_reset import create_password_reset_token
 from app.services.scheduler import (
     apply_cutoff_to_upcoming_matchweeks,
     enforce_expired_match_deadlines,
@@ -113,6 +116,37 @@ def admin_delete_user(
     clear_all_cache()
     refresh_next_deadline(db)
     return {"detail": f"Deleted user '{target.name}' (@{target.efootball_username})."}
+
+
+@router.post("/users/{user_id}/recovery-link")
+def admin_generate_recovery_link(
+    user_id: int,
+    request: Request,
+    _admin: User = Depends(get_admin_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Generate a single-use, time-limited password reset link for an existing user
+    (e.g. a player who registered before email recovery was added and cannot log in).
+    The Commissioner never sets or views the user's password.
+    """
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
+    raw_token, _ = create_password_reset_token(db, target)
+    recovery_url = f"{resolve_base_url(request)}/reset-password?token={raw_token}"
+    return {
+        "detail": (
+            f"Generated single-use recovery link for @{target.efootball_username} "
+            f"(valid for {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} minutes)."
+        ),
+        "recovery_url": recovery_url,
+        "expires_in_minutes": settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES,
+    }
 
 
 @router.post("/matchmaking/run")

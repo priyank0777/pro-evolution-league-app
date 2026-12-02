@@ -112,6 +112,11 @@
                     </button>
                 </div>
 
+                <!-- Post-Reset Success Banner -->
+                <div id="login-reset-success-banner" class="hidden mb-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-300">
+                    Your password has been updated successfully. Please sign in with your new credentials.
+                </div>
+
                 <!-- Login Form -->
                 <form id="form-login" onsubmit="app.handleLogin(event)" class="space-y-4">
                     <div>
@@ -127,6 +132,12 @@
                     <button type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
                         Sign In to League
                     </button>
+                    <div class="text-center pt-1">
+                        <a href="/forgot-password" onclick="event.preventDefault(); app.openForgotPasswordPage();"
+                            class="text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline transition">
+                            Forgot Password?
+                        </a>
+                    </div>
                 </form>
 
                 <!-- Register Form -->
@@ -145,6 +156,11 @@
                             class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
                     </div>
                     <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Email Address</label>
+                        <input id="reg-email" type="email" required placeholder="e.g. alex@example.com"
+                            class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                    </div>
+                    <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
                         <input id="reg-password" type="password" required minlength="4" placeholder="Minimum 4 characters"
                             class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
@@ -157,9 +173,148 @@
         </section>
 
         <!-- =============================================================== -->
+        <!-- 1B. FORGOT PASSWORD VIEW                                        -->
+        <!-- =============================================================== -->
+        <section id="view-forgot-password" class="hidden max-w-md mx-auto my-8">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8">
+                <div class="text-center mb-6">
+                    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-blue-600 text-slate-950 font-black text-2xl mb-3 shadow-lg shadow-emerald-500/20">
+                        2v2
+                    </div>
+                    <h1 class="text-2xl font-bold text-white">Forgot Password</h1>
+                    <p class="text-sm text-slate-400 mt-1">Enter your registered email address to receive a password reset link.</p>
+                </div>
+
+                <div id="forgot-confirmation" class="hidden mb-5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-xs text-emerald-300 leading-relaxed">
+                </div>
+
+                <form id="form-forgot-password" onsubmit="app.handleForgotPassword(event)" class="space-y-4" novalidate>
+                    <div>
+                        <label for="forgot-email" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Email Address</label>
+                        <input id="forgot-email" type="email" required autocomplete="email" placeholder="e.g. alex@example.com"
+                            class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                        <p id="forgot-email-error" class="hidden mt-1.5 text-xs text-rose-400"></p>
+                    </div>
+                    <button id="forgot-submit-btn" type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Send Reset Link
+                    </button>
+                </form>
+
+                <div class="mt-6 pt-4 border-t border-slate-800/80 text-center space-y-2">
+                    <p class="text-[11px] text-slate-500">
+                        Registered without a verified email? Ask your League Commissioner for a one-time recovery link.
+                    </p>
+                    <a href="/" onclick="event.preventDefault(); app.goToLogin();"
+                        class="inline-block text-xs font-semibold text-slate-400 hover:text-emerald-400 transition">
+                        &larr; Back to Sign In
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- 1C. RESET PASSWORD VIEW                                         -->
+        <!-- =============================================================== -->
+        <section id="view-reset-password" class="hidden max-w-md mx-auto my-8">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8">
+                <div class="text-center mb-6">
+                    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-blue-600 text-slate-950 font-black text-2xl mb-3 shadow-lg shadow-emerald-500/20">
+                        2v2
+                    </div>
+                    <h1 class="text-2xl font-bold text-white">Reset Password</h1>
+                    <p class="text-sm text-slate-400 mt-1">Create a strong new password for your account.</p>
+                </div>
+
+                <div id="reset-loading-box" class="py-6 text-center text-xs text-slate-400">
+                    Verifying your password reset link...
+                </div>
+
+                <div id="reset-invalid-box" class="hidden space-y-4">
+                    <div class="rounded-xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs text-rose-300 leading-relaxed">
+                        <p class="font-bold text-sm text-rose-200 mb-1">Invalid or Expired Reset Link</p>
+                        <p id="reset-invalid-message">This password reset link is invalid, expired, or has already been used.</p>
+                    </div>
+                    <a href="/forgot-password" onclick="event.preventDefault(); app.openForgotPasswordPage();"
+                        class="block w-full text-center py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Request a New Reset Link
+                    </a>
+                </div>
+
+                <form id="form-reset-password" onsubmit="app.handleResetPassword(event)" class="hidden space-y-4" novalidate>
+                    <div>
+                        <label for="reset-new-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">New Password</label>
+                        <input id="reset-new-password" type="password" required minlength="8" autocomplete="new-password" placeholder="Enter new password"
+                            class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                        <p class="mt-1 text-[11px] text-slate-400">Minimum 8 characters, including at least one letter and one number.</p>
+                    </div>
+                    <div>
+                        <label for="reset-confirm-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Confirm New Password</label>
+                        <input id="reset-confirm-password" type="password" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password"
+                            class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                    </div>
+                    <p id="reset-form-error" class="hidden text-xs text-rose-400"></p>
+                    <button id="reset-submit-btn" type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Confirm New Password
+                    </button>
+                </form>
+
+                <div class="mt-6 pt-4 border-t border-slate-800/80 text-center">
+                    <a href="/" onclick="event.preventDefault(); app.goToLogin();"
+                        class="text-xs font-semibold text-slate-400 hover:text-emerald-400 transition">
+                        &larr; Back to Sign In
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- 1D. EMAIL VERIFICATION VIEW                                     -->
+        <!-- =============================================================== -->
+        <section id="view-verify-email" class="hidden max-w-md mx-auto my-8">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8">
+                <div class="text-center mb-6">
+                    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-blue-600 text-slate-950 font-black text-2xl mb-3 shadow-lg shadow-emerald-500/20">
+                        2v2
+                    </div>
+                    <h1 class="text-2xl font-bold text-white">Email Verification</h1>
+                    <p class="text-sm text-slate-400 mt-1">Confirming ownership of your recovery email address.</p>
+                </div>
+
+                <div id="verify-loading-box" class="py-6 text-center text-xs text-slate-400">
+                    Verifying your email address...
+                </div>
+
+                <div id="verify-success-box" class="hidden space-y-4">
+                    <div class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-xs text-emerald-300 leading-relaxed">
+                        <p class="font-bold text-sm text-emerald-200 mb-1">Email Verified</p>
+                        <p id="verify-success-message">Your email address has been verified.</p>
+                    </div>
+                    <button type="button" onclick="app.finishEmailVerification()"
+                        class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Continue to League Portal
+                    </button>
+                </div>
+
+                <div id="verify-error-box" class="hidden space-y-4">
+                    <div class="rounded-xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs text-rose-300 leading-relaxed">
+                        <p class="font-bold text-sm text-rose-200 mb-1">Verification Failed</p>
+                        <p id="verify-error-message">This email verification link is invalid or expired.</p>
+                    </div>
+                    <button type="button" onclick="app.finishEmailVerification()"
+                        class="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition">
+                        Go to League Portal
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
         <!-- 2. USER DASHBOARD VIEW                                          -->
         <!-- =============================================================== -->
         <section id="view-dashboard" class="spa-view hidden space-y-6">
+            <div id="dashboard-email-verify-banner" class="hidden rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                <!-- Populated by app.js -->
+            </div>
             <div id="dashboard-summary-cards" class="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <!-- Populated by app.js -->
             </div>
@@ -398,9 +553,12 @@
                 <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
                     <div>
                         <h3 class="text-lg font-bold text-white">5. Registered Players & User Management</h3>
-                        <p class="text-xs text-slate-400">Delete duplicate or erroneous user registrations prior to matchmaking.</p>
+                        <p class="text-xs text-slate-400">Manage registered accounts, check recovery email status, or issue one-time recovery links.</p>
                     </div>
                     <span id="admin-user-count" class="text-xs font-semibold text-emerald-400"></span>
+                </div>
+                <div id="admin-recovery-link-banner" class="hidden mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2">
+                    <!-- Populated by app.js -->
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-left border-collapse text-sm">
@@ -409,9 +567,10 @@
                                 <th class="py-3 px-4">ID</th>
                                 <th class="py-3 px-4">Name</th>
                                 <th class="py-3 px-4">eFootball Username</th>
+                                <th class="py-3 px-4">Recovery Email</th>
                                 <th class="py-3 px-4">Role</th>
                                 <th class="py-3 px-4">Assigned Team</th>
-                                <th class="py-3 px-4 text-right">Action</th>
+                                <th class="py-3 px-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="admin-users-tbody" class="divide-y divide-slate-800/60">
@@ -523,6 +682,11 @@
                     <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">eFootball Username</label>
                     <input id="profile-efootball-input" type="text" required minlength="2" maxlength="100"
                         class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm font-mono-num text-white focus:border-emerald-400 focus:outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Email Address (for Password Recovery)</label>
+                    <input id="profile-email-input" type="email" maxlength="255" placeholder="e.g. alex@example.com"
+                        class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none" />
                 </div>
                 <div class="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
                     <button type="button" onclick="app.closeProfileModal()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300">
