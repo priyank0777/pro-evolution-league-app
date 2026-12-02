@@ -400,33 +400,50 @@ def format_my_fixtures(
     if not my_matches:
         return f"📅 <b>Matchweek {matchweek}</b>\n\n<i>You have no scheduled fixtures in Matchweek {matchweek}.</i>"
 
-    blocks = [f"🎮 <b>Your Matchweek {matchweek} Fixture(s)</b>"]
+    deadlines = [m.get("deadline") for m in my_matches if m.get("deadline")]
+    dl_text = html.escape(format_ist_deadline(deadlines[0])) if deadlines else "TBD"
+
+    table_lines = [
+        "Side Opponent       Status",
+        "─────────────────────────────────────",
+    ]
     for m in my_matches:
         home_ids = {int(p["id"]) for p in m.get("home_players", []) if "id" in p}
         is_home = app_user_id in home_ids
-        opp_team = html.escape(
-            str(m["away_team_name"] if is_home else m["home_team_name"])
-        )
-        opp_players = m.get("away_players", []) if is_home else m.get("home_players", [])
-        opp_names = " &amp; ".join(
-            f"{html.escape(str(p.get('name') or 'Player'))}"
-            + (
-                f" (<code>@{html.escape(str(p['efootball_username']))}</code>)"
-                if p.get("efootball_username")
-                else ""
-            )
-            for p in opp_players
-        )
-        side = "🏠 Home" if is_home else "✈️ Away"
-        badge = _format_fixture_status_badge(m)
-        dl = html.escape(format_ist_deadline(m.get("deadline")))
-        blocks.append(
-            f"<blockquote>{side} vs <b>{opp_team}</b> — {badge}\n"
-            f"👥 {opp_names}\n"
-            f"⏰ {dl}</blockquote>"
-        )
+        side = "Home" if is_home else "Away"
+        opp_raw = str(m["away_team_name"] if is_home else m["home_team_name"])
+        opp_t = _trunc(opp_raw, 14)
 
-    return "\n".join(blocks)
+        st = str(m.get("status", "pending")).lower()
+        hs = m.get("home_score")
+        as_ = m.get("away_score")
+        if st == "accepted":
+            st_str = f"OK {hs}-{as_}"
+        elif st == "submitted":
+            st_str = f"Ver {hs}-{as_}"
+        elif st == "disputed":
+            st_str = f"Disp {hs}-{as_}"
+        elif st == "auto_drawn":
+            st_str = "Draw 0-0"
+        else:
+            st_str = "Pending"
+
+        table_lines.append(f"{side:<4} {opp_t:<14} {st_str:<10}")
+        opp_players = m.get("away_players", []) if is_home else m.get("home_players", [])
+        opp_handles = ", ".join(
+            f"@{p['efootball_username']}"
+            for p in opp_players
+            if p.get("efootball_username")
+        )
+        if opp_handles:
+            table_lines.append(f"     {_trunc(opp_handles, 32)}")
+
+    table_html = html.escape("\n".join(table_lines))
+    return (
+        f"🎮 <b>Your Matchweek {matchweek} Fixture(s)</b>\n"
+        f"⏰ <b>Cutoff:</b> {dl_text}\n"
+        f"<pre>{table_html}</pre>"
+    )
 
 
 def format_h2h_card(
