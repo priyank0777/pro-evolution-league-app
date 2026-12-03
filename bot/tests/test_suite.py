@@ -35,6 +35,15 @@ def _install_lightweight_bot_stubs_if_missing() -> None:
             def __init__(self, inline_keyboard):
                 self.inline_keyboard = inline_keyboard
 
+        class InputMediaPhoto:
+            def __init__(self, media, caption=None, parse_mode=None):
+                self.media = media
+                self.caption = caption
+                self.parse_mode = parse_mode
+
+        class CallbackQuery:
+            pass
+
         class Update:
             pass
 
@@ -45,6 +54,8 @@ def _install_lightweight_bot_stubs_if_missing() -> None:
 
         tg.InlineKeyboardButton = InlineKeyboardButton
         tg.InlineKeyboardMarkup = InlineKeyboardMarkup
+        tg.InputMediaPhoto = InputMediaPhoto
+        tg.CallbackQuery = CallbackQuery
         tg.Update = Update
         tg.BotCommand = BotCommand
         sys.modules["telegram"] = tg
@@ -98,6 +109,24 @@ def _install_lightweight_bot_stubs_if_missing() -> None:
         hx = types.ModuleType("httpx")
         hx.AsyncClient = object
         sys.modules["httpx"] = hx
+
+    try:
+        import PIL  # noqa: F401
+    except ModuleNotFoundError:
+        pil = types.ModuleType("PIL")
+        pil_img = types.ModuleType("PIL.Image")
+        pil_draw = types.ModuleType("PIL.ImageDraw")
+        pil_font = types.ModuleType("PIL.ImageFont")
+        pil_img.Image = object
+        pil_draw.ImageDraw = object
+        pil_font.ImageFont = object
+        pil.Image = pil_img
+        pil.ImageDraw = pil_draw
+        pil.ImageFont = pil_font
+        sys.modules["PIL"] = pil
+        sys.modules["PIL.Image"] = pil_img
+        sys.modules["PIL.ImageDraw"] = pil_draw
+        sys.modules["PIL.ImageFont"] = pil_font
 
 
 def test_syntax_and_package_isolation() -> None:
@@ -565,7 +594,38 @@ def test_bot_formatters_callbacks_and_scheduler() -> None:
             return job
 
     jq = DummyJobQueue()
+    # 30 hours left -> schedules -24h, -8.5h, and +5s wakeup
     assert schedule_matchweek_jobs(jq, 2, pending_and_sub, now_utc=now_utc) == 3
+    # 10 hours left -> -24h already passed, so schedules -8.5h and +5s wakeup
+    dl_10h = (now_utc + timedelta(hours=10)).isoformat()
+    assert schedule_matchweek_jobs(
+        jq, 2, [{**sample_matches[0], "status": "pending", "deadline": dl_10h}], now_utc=now_utc
+    ) == 2
+    assert any("8_5h" in j.name for j in jq.jobs())
+    # 5 hours left -> -8.5h already passed, so schedules only +5s wakeup
+    dl_5h = (now_utc + timedelta(hours=5)).isoformat()
+    assert schedule_matchweek_jobs(
+        jq, 2, [{**sample_matches[0], "status": "pending", "deadline": dl_5h}], now_utc=now_utc
+    ) == 1
+
+    # Post-cutoff sleep/wake catch-up detection
+    from bot.jobs.reminders import has_unhandled_expired_cutoff
+
+    dl_past = (now_utc - timedelta(minutes=15)).isoformat()
+    assert has_unhandled_expired_cutoff(
+        2, [{**sample_matches[0], "status": "pending", "deadline": dl_past}], now_utc=now_utc
+    )
+    assert has_unhandled_expired_cutoff(
+        2,
+        [
+            {**sample_matches[0], "matchweek": 2, "status": "accepted", "deadline": dl_past},
+            {**sample_matches[0], "matchweek": 3, "status": "pending", "deadline": dl_5h},
+        ],
+        now_utc=now_utc,
+    )
+    assert not has_unhandled_expired_cutoff(
+        2, [{**sample_matches[0], "matchweek": 2, "status": "accepted", "deadline": dl_past}], now_utc=now_utc
+    )
 
 
 if __name__ == "__main__":

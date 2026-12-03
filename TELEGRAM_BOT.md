@@ -14,8 +14,8 @@
 2. WEB SCORE / ADMIN EVENTS (<0.3s — Render is ALREADY awake!)
    [Web User] ──> [FastAPI on Render (app/)] ──(reads/writes bot.* in NeonDB)──> POST api.telegram.org/bot<TOKEN>/...
 
-3. 24/7 IST TIMERS & WEEKLY CUTOFF (-24h, -2h, +5s with DB Fallback)
-   [FadeHost 24/7 Bot] ──> At -24h & -2h: reads NeonDB & posts IST Reminder
+3. 24/7 IST TIMERS & WEEKLY CUTOFF (-24h, -8.5h, +5s with DB Fallback)
+   [FadeHost 24/7 Bot] ──> At -24h & -8.5h: reads NeonDB & posts IST Reminder
                        ──> At +5s: tries Render GET /api/matches (1 retry); if blocked (403) or down,
                            enforces 0-0 auto-draws & matchweek rollover directly in NeonDB!
 ```
@@ -30,14 +30,14 @@
 | **`/link`** *(no args)* | FadeHost Bot | Reads `public.users` + `bot.player_links` (works from Day 1 of Registration) | Sends 1 message with a caller-locked 2-column grid of unclaimed players; tapping inserts into `bot.player_links` and **edits that message in-place** |
 | **`/link <username>`** | FadeHost Bot | Reads `public.users`, inserts into `bot.player_links` (1-to-1 + first-claim lock) | Sends confirmation tagging caller (`tg://user?id=...`) + player display name |
 | **`/unlink`** | FadeHost Bot | Deletes from `bot.player_links` (self, or Admin via reply / username / `@handle`) | Sends confirmation |
-| **`/my`** | FadeHost Bot | Reads `bot.player_links`, `public.system_settings`, `public.matches` | Replies with your current matchweek fixture(s), **plain-text** opponent names (no ping), status, and IST deadline |
-| **`/standings`** | FadeHost Bot | Reads `public.teams` + `public.matches` (`ACCEPTED` / `AUTO_DRAWN`) | Replies with `<=38`-char `<pre>` table using the exact 5-tier H2H tie-breaker |
-| **`/mvp`**, **`/topgoals`**, **`/topassists`** | FadeHost Bot | Reads `public.users` + `public.match_stats` + `public.system_settings` | Sends 1 `<pre>` leaderboard with `[ 🏆 Points \| ⚽ Goals \| 🎯 Assists ]` tabs + pagination; tapping **edits in-place** |
-| **`/h2h`** | FadeHost Bot | Reads `public.teams` → `public.matches` (`ACCEPTED`) | Caller-locked 2-tap team grid (or fuzzy `/h2h Team A vs Team B`) **editing in-place** with W-D-L & recent scores |
+| **`/my`** | FadeHost Bot | Reads `bot.player_links`, `public.system_settings`, `public.matches` | Sends cached **PNG fixture card** with plain-text opponent names (no ping), status, and IST deadline |
+| **`/standings`** | FadeHost Bot | Reads `public.teams` + `public.matches` (`ACCEPTED` / `AUTO_DRAWN`) | Sends cached dark-mode **PNG table card** using the exact 5-tier H2H tie-breaker |
+| **`/mvp`**, **`/topgoals`**, **`/topassists`** | FadeHost Bot | Reads `public.users` + `public.match_stats` + `public.system_settings` | Sends 1 cached **PNG leaderboard card** (`PTS/AVG`, `GOALS/G/M`, `ASSISTS/A/M`) with inline tabs + pagination; tapping **edits media in-place** |
+| **`/h2h`** | FadeHost Bot | Reads `public.teams` → `public.matches` (`ACCEPTED`) | Caller-locked 2-tap team grid (or fuzzy `/h2h Team A vs Team B`) returning a cached **PNG Head-to-Head card** (W/D/L, Goals, H2H Top Scorer / Assister / Points, Recent Meetings) |
 | **New Matchweek Scoreboard** | Render App *(or Bot fallback)* | Writes `mw_<N>_started` to `bot.announced_events` + `bot.matchweek_pins` | **Unpins** previous week's scoreboard, sends new Matchweek `N` scoreboard (tagging linked players), and **pins** silently |
 | **Score Submitted / Accepted / Disputed / Override** | Render App *(on web click)* | Reads `bot.player_links` & `bot.matchweek_pins`, writes dedup key to `bot.announced_events` | Sends 1 feed card (`[ 🌐 Verify Score on Web App ]` button on submit/dispute; `⚖️ Admin Score Override` on retroactive edits) **AND edits the pinned scoreboard in-place** |
-| **Matchweek Recap Card** | Render App *(or Bot fallback)* | Writes `mw_<N>_recap` to `bot.announced_events` | Sends *"🏁 Matchweek X Complete!"* (Biggest Win + Player of the Week, with all-draw fallbacks) |
-| **IST Reminders (`-24h`, `-2h`)** | FadeHost Bot *(24/7 timer)* | Reads `public.matches` + `bot.player_links`, writes `reminder_...` to `bot.announced_events` | Tags unplayed teams (`pending`) and Away teams (`submitted`) + Web App URL button |
+| **Matchweek Recap Card** | Render App *(or Bot fallback)* | Writes `mw_<N>_recap` to `bot.announced_events` | Sends **PNG Recap Card** (*Matches Played, Total Goals, Biggest Win, Player of the Week (`pts \| G \| A`), Top Scorer, Top Assister*) |
+| **IST Reminders (`-24h`, `-8.5h`)** | FadeHost Bot *(24/7 timer)* | Reads `public.matches` + `bot.player_links`, writes `reminder_...` to `bot.announced_events` | Tags unplayed teams (`pending`) and Away teams (`submitted`) + Web App URL button |
 | **Cutoff (`deadline + 5s`)** | FadeHost Bot *(24/7 timer)* | Requests Render `GET /api/matches` (1 retry); falls back to NeonDB if blocked/down | Enforces `0-0 AUTO_DRAWN`, advances `current_matchweek`, posts Recap + pins new Scoreboard, syncs next timers |
 
 ---
@@ -52,11 +52,11 @@
 - `app/routers/{matches,admin}.py` & `app/services/scheduler.py` — Wired push triggers + cache clear at the start of `enforce_expired_match_deadlines()` for zero-clash cutoff idempotency.
 
 ### Standalone Bot (`bot/`)
-- `bot/requirements.txt`, `bot/.env.example`, `bot/config.py` — Minimal 256 MB RAM dependencies (`python-telegram-bot[job-queue,rate-limiter]`, `httpx`, `psycopg[binary]`, `psycopg-pool`, `python-dotenv`, `tzdata`).
+- `bot/requirements.txt`, `bot/.env.example`, `bot/config.py` — Minimal 256 MB RAM dependencies (`python-telegram-bot[job-queue,rate-limiter]`, `httpx`, `psycopg[binary]`, `psycopg-pool`, `python-dotenv`, `tzdata`, `Pillow`).
 - `bot/db.py` — Parameterized (`%s` SQLi-safe) NeonDB queries for `public.*` and `bot.*`, 5-tier H2H standings parity, and `enforce_cutoff_fallback()`.
 - `bot/api_client.py` — Weekly Render wakeup (`GET /api/matches` with `X-Bot-Secret` and 1 retry).
-- `bot/formatters.py`, `bot/handlers/{commands,callbacks}.py` — Group-locked commands, `/chatid`, caller-locked buttons, `<=38`-char `<pre>` tables, and `/my` plain-text opponents.
-- `bot/jobs/reminders.py`, `bot/main.py` — 24/7 `run_polling()`, startup reconciliation, `-24h`/`-2h`/`+5s` IST timers, and 6-hour schedule sync.
+- `bot/image_cards.py`, `bot/formatters.py`, `bot/handlers/{commands,callbacks}.py` — Group-locked commands, `/chatid`, caller-locked buttons, cached PNG cards (`/standings`, `/mvp`, `/h2h`, `/my`, Recap), and `/my` plain-text opponents.
+- `bot/jobs/reminders.py`, `bot/main.py` — 24/7 `run_polling()`, startup & post-cutoff wakeup reconciliation, `-24h`/`-8.5h`/`+5s` IST timers, and 6-hour schedule sync.
 - `bot/tests/test_suite.py` — Automated verification suite (`.\.venv\Scripts\python.exe bot\tests\test_suite.py`).
 
 ---

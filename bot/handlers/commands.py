@@ -6,17 +6,21 @@ import re
 from typing import Any, Dict, List, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatMemberStatus
+from telegram.constants import ChatMemberStatus, ParseMode
 from telegram.ext import ContextTypes
 
 from bot.config import BotSettings
 from bot.db import BotDatabase
 from bot.formatters import (
     _trunc,
-    format_h2h_card,
+    format_ist_deadline,
     format_mvp_card,
-    format_my_fixtures,
-    format_standings_table,
+)
+from bot.image_cards import (
+    render_h2h_png,
+    render_mvp_png,
+    render_my_png,
+    render_standings_png,
 )
 
 logger = logging.getLogger(__name__)
@@ -146,16 +150,28 @@ def match_team_fuzzy(query: str, teams: List[Dict[str, Any]]) -> Optional[Dict[s
     return sub_hits[0] if sub_hits else None
 
 
+async def _is_group_admin(update: Update) -> bool:
+    msg = update.message
+    chat = update.effective_chat
+    caller = update.effective_user
+    if not chat:
+        return False
+    if msg and msg.sender_chat and msg.sender_chat.id == chat.id:
+        return True
+    if not caller:
+        return False
+    member = await chat.get_member(caller.id)
+    return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+
+
 async def cmd_chatid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Admin setup helper to retrieve TELEGRAM_GROUP_CHAT_ID."""
     msg = update.message
     chat = update.effective_chat
-    caller = update.effective_user
-    if not msg or not chat or not caller or chat.type == "private":
+    if not msg or not chat or chat.type == "private":
         return
 
-    member = await chat.get_member(caller.id)
-    if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+    if not await _is_group_admin(update):
         return
 
     await msg.reply_html(
@@ -253,11 +269,7 @@ async def cmd_unlink(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
     if context.args or is_user_reply:
-        member = await chat.get_member(caller.id)
-        if member.status not in (
-            ChatMemberStatus.ADMINISTRATOR,
-            ChatMemberStatus.OWNER,
-        ):
+        if not await _is_group_admin(update):
             await msg.reply_html(
                 "⛔ Only group administrators can unlink another user. Run <code>/unlink</code> without arguments to unlink yourself."
             )
@@ -329,8 +341,24 @@ async def cmd_my(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             return
 
-    text = format_my_fixtures(mw, matches, link.app_user_id, links_map)
-    await update.message.reply_html(text, disable_web_page_preview=True)
+    my_matches = [
+        m
+        for m in matches
+        if link.app_user_id
+        in {
+            int(p["id"])
+            for p in (m.get("home_players", []) + m.get("away_players", []))
+            if "id" in p
+        }
+    ]
+    png_bytes = await asyncio.to_thread(
+        render_my_png, mw, my_matches, link.app_user_id, format_ist_deadline
+    )
+    await update.message.reply_photo(
+        photo=png_bytes,
+        caption=f"🎮 <b>Your Matchweek {mw} Fixture(s)</b>",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def cmd_standings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -340,7 +368,12 @@ async def cmd_standings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     db: BotDatabase = context.bot_data["db"]
     rows = await db.get_standings()
-    await update.message.reply_html(format_standings_table(rows))
+    png_bytes = await asyncio.to_thread(render_standings_png, rows)
+    await update.message.reply_photo(
+        photo=png_bytes,
+        caption="🏆 <b>League Standings</b>",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def _handle_leaderboard_cmd(
@@ -353,7 +386,22 @@ async def _handle_leaderboard_cmd(
     db: BotDatabase = context.bot_data["db"]
     rows, settings = await asyncio.gather(db.get_leaderboard(), db.get_settings())
     text, kb = format_mvp_card(rows, settings, tab=initial_tab, page=0)
-    await update.message.reply_html(text, reply_markup=kb)
+    if kb is None or "<pre>" not in text:
+        await update.message.reply_html(text, reply_markup=kb)
+        return
+
+    captions = {
+        "pts": "🌟 <b>MVP Points Leaderboard</b>",
+        "gls": "⚽ <b>Top Goalscorers</b>",
+        "ast": "🎯 <b>Top Assist Providers</b>",
+    }
+    png_bytes = await asyncio.to_thread(render_mvp_png, rows, initial_tab, 0)
+    await update.message.reply_photo(
+        photo=png_bytes,
+        caption=captions.get(initial_tab, "📊 <b>Player Leaderboard</b>"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
 
 
 async def cmd_mvp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -410,4 +458,9 @@ async def cmd_h2h(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     accepted = await db.get_matches(status="accepted")
-    await update.message.reply_html(format_h2h_card(t1, t2, accepted))
+    png_bytes = await asyncio.to_thread(render_h2h_png, t1, t2, accepted)
+    await update.message.reply_photo(
+        photo=png_bytes,
+        caption=f"⚔️ <b>{html.escape(str(t1['name']))}</b> vs <b>{html.escape(str(t2['name']))}</b>",
+        parse_mode=ParseMode.HTML,
+    )

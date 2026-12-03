@@ -35,6 +35,8 @@ from bot.handlers.commands import (  # noqa: E402
 )
 from bot.jobs.reminders import (  # noqa: E402
     SYNC_JOB_NAME,
+    execute_cutoff_with_fallback,
+    has_unhandled_expired_cutoff,
     periodic_deadline_sync_job,
     publish_matchweek_recap_if_complete,
     publish_matchweek_scoreboard_if_needed,
@@ -54,9 +56,10 @@ async def run_startup_reconciliation(
     cfg: BotSettings,
 ) -> None:
     """
-    Reconcile bot state straight from NeonDB (without waking Render):
+    Reconcile bot state straight from NeonDB:
     - On very first deploy (empty bot.announced_events), silently seed historical keys.
-    - Schedule active Matchweek IST deadline timers (-24h, -2h, +5s cutoff).
+    - If a matchweek cutoff passed while the bot was asleep/restarting, enforce cutoff catch-up.
+    - Schedule active Matchweek IST deadline timers (-24h, -8.5h, +5s cutoff).
     """
     settings = await db.get_settings()
     if not settings.get("season_live"):
@@ -65,8 +68,6 @@ async def run_startup_reconciliation(
     current_mw = int(settings.get("current_matchweek", 1))
     all_matches = await db.get_matches()
     current_mw_matches = [m for m in all_matches if int(m["matchweek"]) == current_mw]
-
-    schedule_matchweek_jobs(app.job_queue, current_mw, current_mw_matches)
 
     if await db.is_announced_empty():
         logger.info("First-boot detected: seeding historical announced_events silently.")
@@ -89,7 +90,15 @@ async def run_startup_reconciliation(
             elif st == "submitted":
                 sub_ts = str(m.get("submitted_at") or "0")
                 await db.try_mark_announced(f"match_{m['id']}_sub_{sub_ts}")
+        schedule_matchweek_jobs(app.job_queue, current_mw, current_mw_matches)
         return
+
+    if has_unhandled_expired_cutoff(current_mw, all_matches):
+        api = app.bot_data.get("api") if isinstance(getattr(app, "bot_data", None), dict) else None
+        await execute_cutoff_with_fallback(app, db, api, cfg, current_mw)
+        return
+
+    schedule_matchweek_jobs(app.job_queue, current_mw, current_mw_matches)
 
     if current_mw_matches and not await db.has_announced(f"mw_{current_mw}_started"):
         await publish_matchweek_scoreboard_if_needed(
@@ -147,6 +156,10 @@ async def _post_shutdown(app: Application) -> None:
     await db.close()
 
 
+async def _error_handler(update: object, context: object) -> None:
+    logger.exception("Unhandled Telegram update error: %s", getattr(context, "error", None))
+
+
 def build_ptb_application(cfg: BotSettings) -> Application:
     db = BotDatabase(cfg.database_url)
     api = LeagueApiClient(cfg.api_base_url, cfg.bot_webhook_secret)
@@ -173,6 +186,7 @@ def build_ptb_application(cfg: BotSettings) -> Application:
     app.add_handler(CommandHandler("topassists", cmd_topassists))
     app.add_handler(CommandHandler("h2h", cmd_h2h))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
+    app.add_error_handler(_error_handler)
     return app
 
 

@@ -1,11 +1,14 @@
 from datetime import datetime, timedelta, timezone
 import html
+import io
 import json
 import logging
+from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.request
+import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -25,10 +28,14 @@ _RETRY_DELAYS = (1.0, 3.0, 8.0)
 
 
 def is_telegram_push_configured() -> bool:
-    return bool(
-        (settings.TELEGRAM_BOT_TOKEN or "").strip()
-        and (settings.TELEGRAM_GROUP_CHAT_ID or "").strip()
-    )
+    token = (settings.TELEGRAM_BOT_TOKEN or "").strip()
+    raw_chat = (settings.TELEGRAM_GROUP_CHAT_ID or "").strip()
+    if not token or not raw_chat:
+        return False
+    try:
+        return int(raw_chat) != 0
+    except ValueError:
+        return False
 
 
 def _table_names(db: Session) -> Tuple[str, str, str, bool]:
@@ -530,6 +537,204 @@ def call_telegram_api(
     return False, None, "Max retries exceeded"
 
 
+def _render_recap_png_if_available(
+    matchweek: int, matches: List[Dict[str, Any]], sys_cfg: Dict[str, Any]
+) -> Optional[bytes]:
+    """Render the Matchweek Recap PNG using Pillow if installed, else return None."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    if not hasattr(Image, "new"):
+        return None
+
+    bg = (15, 23, 42)
+    card_bg = (30, 41, 59)
+    row_alt = (23, 33, 51)
+    border = (51, 65, 85)
+    white = (248, 250, 252)
+    muted = (148, 163, 184)
+    emerald = (52, 211, 153)
+    gold = (251, 191, 36)
+    blue = (96, 165, 250)
+
+    def _font(size: int, bold: bool = False):
+        cands = (
+            (
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "C:/Windows/Fonts/segoeuib.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+            )
+            if bold
+            else (
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "C:/Windows/Fonts/segoeui.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            )
+        )
+        for p in cands:
+            if Path(p).is_file():
+                try:
+                    return ImageFont.truetype(p, size=size)
+                except OSError:
+                    continue
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    accepted = [m for m in matches if str(m.get("status", "")).lower() == "accepted"]
+    auto_drawn_cnt = sum(
+        1 for m in matches if str(m.get("status", "")).lower() == "auto_drawn"
+    )
+    total_goals = sum(
+        int(m.get("home_score") or 0) + int(m.get("away_score") or 0) for m in accepted
+    )
+    decisive = [
+        m
+        for m in accepted
+        if abs(int(m.get("home_score") or 0) - int(m.get("away_score") or 0)) > 0
+    ]
+    if decisive:
+        best_m = max(
+            decisive,
+            key=lambda m: (
+                abs(int(m.get("home_score") or 0) - int(m.get("away_score") or 0)),
+                int(m.get("home_score") or 0) + int(m.get("away_score") or 0),
+            ),
+        )
+        biggest_win = (
+            f"{best_m.get('home_team_name', 'Home')} "
+            f"{best_m.get('home_score', 0)} - {best_m.get('away_score', 0)} "
+            f"{best_m.get('away_team_name', 'Away')}"
+        )
+    else:
+        biggest_win = "No decisive wins (all drawn)"
+
+    track_pts = bool(sys_cfg.get("track_points", True))
+    track_gls = bool(sys_cfg.get("track_goals", True))
+    track_ast = bool(sys_cfg.get("track_assists", True))
+    agg: Dict[int, Dict[str, Any]] = {}
+    for m in accepted:
+        for st in m.get("player_stats", []):
+            uid = int(st["user_id"])
+            ent = agg.setdefault(
+                uid,
+                {"name": str(st.get("user_name") or f"Player #{uid}"), "pts": 0, "gls": 0, "ast": 0},
+            )
+            ent["pts"] += int(st.get("total_points") or 0)
+            ent["gls"] += int(st.get("goals") or 0)
+            ent["ast"] += int(st.get("assists") or 0)
+
+    potw = "N/A"
+    if agg and (track_pts or track_gls or track_ast):
+        best_p = max(
+            agg.values(),
+            key=lambda p: (p["pts"], p["gls"], p["ast"]) if track_pts else (p["gls"] + p["ast"], p["gls"], p["ast"]),
+        )
+        if (best_p["pts"] if track_pts else best_p["gls"] + best_p["ast"]) > 0:
+            bits = []
+            if track_pts:
+                bits.append(f"{best_p['pts']} pts")
+            if track_gls:
+                bits.append(f"{best_p['gls']}G")
+            if track_ast:
+                bits.append(f"{best_p['ast']}A")
+            potw = f"{best_p['name']} ({' | '.join(bits)})"
+
+    top_scorer = "N/A"
+    if track_gls and agg:
+        mg = max(p["gls"] for p in agg.values())
+        if mg > 0:
+            top_scorer = f"{', '.join(p['name'] for p in agg.values() if p['gls'] == mg)} ({mg})"
+
+    top_assister = "N/A"
+    if track_ast and agg:
+        ma = max(p["ast"] for p in agg.values())
+        if ma > 0:
+            top_assister = f"{', '.join(p['name'] for p in agg.values() if p['ast'] == ma)} ({ma})"
+
+    extra = f" • {auto_drawn_cnt} Auto-Draw(s)" if auto_drawn_cnt else ""
+    items = [
+        ("MATCHES PLAYED", f"{len(accepted)}/{len(matches)}{extra}", white),
+        ("TOTAL GOALS", str(total_goals), emerald),
+        ("BIGGEST WIN", biggest_win, white),
+        ("PLAYER OF THE WEEK", potw, gold),
+        ("TOP SCORER (WEEK)", top_scorer, emerald),
+        ("TOP ASSISTER (WEEK)", top_assister, blue),
+    ]
+
+    width, pad, title_h, row_h = 860, 28, 72, 48
+    height = pad + title_h + len(items) * row_h + pad
+    img = Image.new("RGB", (width, height), bg)
+    draw = ImageDraw.Draw(img)
+    f_title, f_sub, f_lbl, f_val = _font(26, True), _font(14), _font(13, True), _font(16, True)
+
+    draw.text((pad, pad), f"Matchweek {matchweek} Complete!", font=f_title, fill=white)
+    draw.text((pad, pad + 36), "2v2 eFootball League • Weekly Recap", font=f_sub, fill=muted)
+    box_top = pad + title_h
+    draw.rounded_rectangle((pad, box_top, width - pad, box_top + len(items) * row_h), radius=12, fill=card_bg, outline=border, width=1)
+    for idx, (lbl, val, col) in enumerate(items):
+        y0 = box_top + idx * row_h
+        ym = y0 + row_h // 2
+        if idx % 2 == 1:
+            draw.rectangle((pad + 1, y0, width - pad - 1, y0 + row_h), fill=row_alt)
+        draw.text((pad + 20, ym), lbl, font=f_lbl, fill=muted, anchor="lm")
+        clean = " ".join(str(val).split())
+        while len(clean) > 1 and draw.textlength(clean, font=f_val) > 520:
+            clean = clean[:-2] + "…"
+        draw.text((width - pad - 20, ym), clean, font=f_val, fill=col, anchor="rm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _send_group_photo(png_bytes: bytes, caption_html: str) -> Optional[int]:
+    token = (settings.TELEGRAM_BOT_TOKEN or "").strip()
+    chat_id = (settings.TELEGRAM_GROUP_CHAT_ID or "0").strip()
+    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    boundary = f"----PELBoundary{uuid.uuid4().hex}"
+
+    parts: List[bytes] = []
+    for name, val in (
+        ("chat_id", chat_id),
+        ("caption", caption_html),
+        ("parse_mode", "HTML"),
+    ):
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode("utf-8")
+        )
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"recap.png\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode("utf-8")
+        + png_bytes
+        + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    )
+    body = b"".join(parts)
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                if parsed.get("ok"):
+                    return int((parsed.get("result") or {})["message_id"])
+                return None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                time.sleep(2.0)
+                continue
+            return None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt < len(_RETRY_DELAYS):
+                time.sleep(_RETRY_DELAYS[attempt])
+    return None
+
+
 def _send_group_message(text_html: str, button_label: Optional[str] = None) -> Optional[int]:
     chat_id = int((settings.TELEGRAM_GROUP_CHAT_ID or "0").strip())
     body: Dict[str, Any] = {
@@ -696,8 +901,12 @@ def dispatch_event_to_telegram(
             sys_cfg = payload.get("settings") or {}
             _update_pinned_scoreboard(db, t_links, t_pins, mw, matches)
             if matches and _try_mark_announced(db, t_events, f"mw_{mw}_recap"):
-                links_map = _get_links_map(db, t_links)
-                _send_group_message(_format_recap(mw, matches, sys_cfg, links_map))
+                png_bytes = _render_recap_png_if_available(mw, matches, sys_cfg)
+                if png_bytes is not None:
+                    _send_group_photo(png_bytes, f"🏁 <b>Matchweek {mw} Complete!</b>")
+                else:
+                    links_map = _get_links_map(db, t_links)
+                    _send_group_message(_format_recap(mw, matches, sys_cfg, links_map))
             return True
 
         return False

@@ -13,10 +13,10 @@ from bot.db import BotDatabase
 from bot.formatters import (
     build_url_keyboard,
     format_deadline_reminder,
-    format_matchweek_recap,
     format_matchweek_scoreboard,
     parse_utc_iso,
 )
+from bot.image_cards import render_recap_png
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +43,9 @@ def schedule_matchweek_jobs(
 ) -> int:
     """
     Cancel stale deadline jobs and schedule exact 24/7 one-shot tasks for:
-    - deadline - 24h (pending + unverified submitted reminder)
-    - deadline - 2h  (final cutoff warning)
-    - deadline + 5s  (tries Render wakeup, falls back to direct NeonDB cutoff)
+    - deadline - 24h   (pending + unverified submitted reminder)
+    - deadline - 8.5h  (final cutoff warning)
+    - deadline + 5s    (tries Render wakeup, falls back to direct NeonDB cutoff)
     """
     if job_queue is None:
         return 0
@@ -84,16 +84,16 @@ def schedule_matchweek_jobs(
         )
         scheduled_count += 1
 
-    t_2h = target_dl - timedelta(hours=2)
-    if t_2h > now:
+    t_8_5h = target_dl - timedelta(hours=8, minutes=30)
+    if t_8_5h > now:
         job_queue.run_once(
             send_deadline_reminder_job,
-            when=t_2h,
-            name=f"{JOB_PREFIX}{matchweek}_2h",
+            when=t_8_5h,
+            name=f"{JOB_PREFIX}{matchweek}_8_5h",
             data={
                 "matchweek": matchweek,
-                "label": "2 Hours",
-                "key_tag": "2h",
+                "label": "8.5 Hours",
+                "key_tag": "8_5h",
                 "deadline_iso": dl_iso,
             },
         )
@@ -222,10 +222,23 @@ async def publish_matchweek_recap_if_complete(
     if not await db.try_mark_announced(f"mw_{matchweek}_recap"):
         return
 
-    links_map = await db.get_all_links_by_app_id()
-    await _send_group_html(
-        app, cfg, format_matchweek_recap(matchweek, matches, settings, links_map)
-    )
+    png_bytes = await asyncio.to_thread(render_recap_png, matchweek, matches, settings)
+    if cfg.telegram_group_chat_id == 0:
+        return
+    for attempt in range(2):
+        try:
+            await app.bot.send_photo(
+                chat_id=cfg.telegram_group_chat_id,
+                photo=png_bytes,
+                caption=f"🏁 <b>Matchweek {matchweek} Complete!</b>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except RetryAfter as exc:
+            if attempt == 0:
+                await asyncio.sleep(float(exc.retry_after) + 1.0)
+                continue
+            raise
 
 
 async def send_deadline_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -261,6 +274,77 @@ async def send_deadline_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None
         logger.exception("Failed executing IST deadline reminder job for MW%s (%s)", mw, key_tag)
 
 
+def has_unhandled_expired_cutoff(
+    current_mw: int,
+    all_matches: List[Dict[str, Any]],
+    now_utc: Optional[datetime] = None,
+) -> bool:
+    """
+    Return True if the active matchweek has passed its deadline while either:
+    - at least one match up to `current_mw` is still 'pending' past its deadline, OR
+    - all matches in `current_mw` have expired and `current_mw + 1` exists (needs rollover).
+    """
+    now = now_utc or datetime.now(timezone.utc)
+    for m in all_matches:
+        if int(m.get("matchweek", 0)) <= current_mw and m.get("status") == "pending":
+            dl = parse_utc_iso(m.get("deadline"))
+            if dl is not None and now > dl:
+                return True
+
+    mw_matches = [m for m in all_matches if int(m.get("matchweek", 0)) == current_mw]
+    if not mw_matches:
+        return False
+
+    mw_deadlines = [parse_utc_iso(m.get("deadline")) for m in mw_matches]
+    if any(dl is None or now <= dl for dl in mw_deadlines):
+        return False
+
+    return any(int(m.get("matchweek", 0)) == current_mw + 1 for m in all_matches)
+
+
+async def execute_cutoff_with_fallback(
+    app: Application,
+    db: BotDatabase,
+    api: Optional[LeagueApiClient],
+    cfg: BotSettings,
+    mw: int,
+) -> None:
+    """
+    Wake Render (`GET /api/matches` with 1 retry) or fall back to direct NeonDB
+    cutoff enforcement + scoreboard/recap publishing, then schedule next matchweek's jobs.
+    """
+    woke_render = await api.wake_render_for_cutoff(mw) if api is not None else False
+    if woke_render:
+        logger.info("Render wakeup succeeded for MW%s cutoff.", mw)
+        await asyncio.sleep(2.0)
+    else:
+        logger.warning(
+            "Render wakeup unavailable for MW%s; executing direct NeonDB cutoff fallback.",
+            mw,
+        )
+        affected_mws, new_mw = await db.enforce_cutoff_fallback()
+        settings = await db.get_settings()
+        for affected_mw in sorted(affected_mws):
+            mw_matches = await db.get_matches(matchweek=affected_mw)
+            await update_pinned_scoreboard_bot(
+                app, db, cfg, affected_mw, mw_matches
+            )
+            await publish_matchweek_recap_if_complete(
+                app, db, cfg, affected_mw, mw_matches, settings
+            )
+        if new_mw is not None:
+            new_matches = await db.get_matches(matchweek=new_mw)
+            await publish_matchweek_scoreboard_if_needed(
+                app, db, cfg, new_mw, new_matches
+            )
+
+    fresh_settings = await db.get_settings()
+    if fresh_settings.get("season_live"):
+        active_mw = int(fresh_settings.get("current_matchweek", 1))
+        active_matches = await db.get_matches(matchweek=active_mw)
+        schedule_matchweek_jobs(app.job_queue, active_mw, active_matches)
+
+
 async def trigger_cutoff_wakeup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     At `deadline + 5s`:
@@ -273,57 +357,32 @@ async def trigger_cutoff_wakeup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     mw = int(data.get("matchweek", 1))
     cfg: BotSettings = context.bot_data["cfg"]
     db: BotDatabase = context.bot_data["db"]
-    api: LeagueApiClient = context.bot_data["api"]
+    api: Optional[LeagueApiClient] = context.bot_data.get("api")
 
     try:
-        woke_render = await api.wake_render_for_cutoff(mw)
-        if woke_render:
-            logger.info("Render wakeup succeeded for MW%s cutoff.", mw)
-            # Give Render's background Telegram push thread a brief moment to commit pins
-            await asyncio.sleep(2.0)
-        else:
-            logger.warning(
-                "Render wakeup unavailable for MW%s; executing direct NeonDB cutoff fallback.",
-                mw,
-            )
-            affected_mws, new_mw = await db.enforce_cutoff_fallback()
-            settings = await db.get_settings()
-            for affected_mw in sorted(affected_mws):
-                mw_matches = await db.get_matches(matchweek=affected_mw)
-                await update_pinned_scoreboard_bot(
-                    context.application, db, cfg, affected_mw, mw_matches
-                )
-                await publish_matchweek_recap_if_complete(
-                    context.application, db, cfg, affected_mw, mw_matches, settings
-                )
-            if new_mw is not None:
-                new_matches = await db.get_matches(matchweek=new_mw)
-                await publish_matchweek_scoreboard_if_needed(
-                    context.application, db, cfg, new_mw, new_matches
-                )
-
-        # Schedule next active matchweek's IST jobs
-        fresh_settings = await db.get_settings()
-        if fresh_settings.get("season_live"):
-            active_mw = int(fresh_settings.get("current_matchweek", 1))
-            active_matches = await db.get_matches(matchweek=active_mw)
-            schedule_matchweek_jobs(
-                context.application.job_queue, active_mw, active_matches
-            )
+        await execute_cutoff_with_fallback(context.application, db, api, cfg, mw)
     except Exception:
         logger.exception("Cutoff wakeup / fallback handler failed for MW%s.", mw)
 
 
 async def periodic_deadline_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs once every 6 hours to pick up any mid-week Admin schedule changes from NeonDB."""
+    """Runs once every 6 hours to pick up any mid-week Admin schedule changes or missed cutoffs."""
+    cfg: BotSettings = context.bot_data["cfg"]
     db: BotDatabase = context.bot_data["db"]
+    api: Optional[LeagueApiClient] = context.bot_data.get("api")
     try:
         settings = await db.get_settings()
         if not settings.get("season_live"):
             cancel_all_deadline_jobs(context.application.job_queue)
             return
         active_mw = int(settings.get("current_matchweek", 1))
-        active_matches = await db.get_matches(matchweek=active_mw)
+        all_matches = await db.get_matches()
+        if has_unhandled_expired_cutoff(active_mw, all_matches):
+            await execute_cutoff_with_fallback(
+                context.application, db, api, cfg, active_mw
+            )
+            return
+        active_matches = [m for m in all_matches if int(m["matchweek"]) == active_mw]
         schedule_matchweek_jobs(
             context.application.job_queue, active_mw, active_matches
         )
