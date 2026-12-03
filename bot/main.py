@@ -7,6 +7,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+import asyncio  # noqa: E402
 import logging  # noqa: E402
 
 from telegram import BotCommand  # noqa: E402
@@ -176,6 +177,8 @@ def build_ptb_application(cfg: BotSettings) -> Application:
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     cfg = BotSettings.from_env()
     cfg.validate_required()
     ptb_app = build_ptb_application(cfg)

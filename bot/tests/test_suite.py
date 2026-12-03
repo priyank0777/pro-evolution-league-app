@@ -1,10 +1,14 @@
 import ast
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import types
 from unittest.mock import patch
+
+# Isolate test suite from any placeholder DATABASE_URL in local .env
+os.environ["DATABASE_URL"] = "sqlite://"
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
@@ -498,12 +502,10 @@ def test_bot_formatters_callbacks_and_scheduler() -> None:
     board = format_matchweek_scoreboard(2, sample_matches, links_map)
     assert 'tg://user?id=555001' in board
 
-    # Verify /my uses <pre> table <=38 chars/line and NEVER tags opponents
+    # Verify /my uses plain message blocks and NEVER tags opponents
     my_txt = format_my_fixtures(2, sample_matches, 1, links_map)
-    assert "FC Barcelona" in my_txt
-    assert "<pre>" in my_txt and "tg://user?id=" not in my_txt
-    for line in my_txt.split("<pre>")[1].split("</pre>")[0].splitlines():
-        assert len(line) <= 38, f"/my line too wide ({len(line)}): {line}"
+    assert "FC Barcelona 2v2" in my_txt
+    assert "Opponents:" in my_txt and "tg://user?id=" not in my_txt
 
     recap_all_draw = format_matchweek_recap(2, sample_matches, sys_cfg, links_map)
     assert "No decisive wins" in recap_all_draw
