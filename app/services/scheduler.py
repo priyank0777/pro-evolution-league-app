@@ -367,6 +367,7 @@ def enforce_expired_match_deadlines(
             auto_drawn_count += 1
             affected_matchweeks.add(match.matchweek)
 
+    prev_mw = get_system_settings_model(db).current_matchweek if not force_all_pending_in_matchweek else None
     advanced = (
         _advance_matchweek_if_expired(db, now)
         if not force_all_pending_in_matchweek
@@ -386,11 +387,16 @@ def enforce_expired_match_deadlines(
             emit_schedule_updated,
         )
 
+        new_mw = get_system_settings_model(db).current_matchweek
+        recap_mws = set(affected_matchweeks)
+        if advanced and prev_mw is not None:
+            recap_mws.update(range(prev_mw, new_mw))
+
         for mw in sorted(affected_matchweeks):
             emit_schedule_updated(db, mw)
+        for mw in sorted(recap_mws):
             emit_matchweek_complete_if_done(db, mw)
         if advanced:
-            new_mw = get_system_settings_model(db).current_matchweek
             emit_matchweek_started(db, new_mw)
 
     return auto_drawn_count

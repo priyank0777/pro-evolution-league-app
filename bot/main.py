@@ -100,6 +100,14 @@ async def run_startup_reconciliation(
 
     schedule_matchweek_jobs(app.job_queue, current_mw, current_mw_matches)
 
+    if current_mw > 1:
+        prev_mw = current_mw - 1
+        prev_mw_matches = [m for m in all_matches if int(m["matchweek"]) == prev_mw]
+        if prev_mw_matches and not await db.has_announced(f"mw_{prev_mw}_recap"):
+            await publish_matchweek_recap_if_complete(
+                app, db, cfg, prev_mw, prev_mw_matches, settings
+            )
+
     if current_mw_matches and not await db.has_announced(f"mw_{current_mw}_started"):
         await publish_matchweek_scoreboard_if_needed(
             app, db, cfg, current_mw, current_mw_matches

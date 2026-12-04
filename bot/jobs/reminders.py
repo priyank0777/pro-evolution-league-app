@@ -316,7 +316,20 @@ async def execute_cutoff_with_fallback(
     woke_render = await api.wake_render_for_cutoff(mw) if api is not None else False
     if woke_render:
         logger.info("Render wakeup succeeded for MW%s cutoff.", mw)
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(2.5)
+        # Safety net: if Render didn't have Telegram push configured, publish recap/scoreboard here
+        settings = await db.get_settings()
+        mw_matches = await db.get_matches(matchweek=mw)
+        await publish_matchweek_recap_if_complete(
+            app, db, cfg, mw, mw_matches, settings
+        )
+        if settings.get("season_live"):
+            active_mw = int(settings.get("current_matchweek", 1))
+            if active_mw != mw:
+                active_matches = await db.get_matches(matchweek=active_mw)
+                await publish_matchweek_scoreboard_if_needed(
+                    app, db, cfg, active_mw, active_matches
+                )
     else:
         logger.warning(
             "Render wakeup unavailable for MW%s; executing direct NeonDB cutoff fallback.",
@@ -324,7 +337,7 @@ async def execute_cutoff_with_fallback(
         )
         affected_mws, new_mw = await db.enforce_cutoff_fallback()
         settings = await db.get_settings()
-        for affected_mw in sorted(affected_mws):
+        for affected_mw in sorted(affected_mws | {mw}):
             mw_matches = await db.get_matches(matchweek=affected_mw)
             await update_pinned_scoreboard_bot(
                 app, db, cfg, affected_mw, mw_matches
