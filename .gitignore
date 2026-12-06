@@ -3,6 +3,7 @@ __pycache__/
 *$py.class
 .venv/
 .venv-bot/
+.venv-commentary/
 venv/
 env/
 .env

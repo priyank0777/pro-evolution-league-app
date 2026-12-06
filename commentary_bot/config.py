@@ -1,0 +1,152 @@
+"""Environment configuration, IST timezone, branch schedules, and quiet hours."""
+
+from dataclasses import dataclass
+from datetime import timedelta, timezone, tzinfo
+import os
+from pathlib import Path
+from typing import Dict
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv import load_dotenv
+
+_BOT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _BOT_DIR.parent
+load_dotenv(_BOT_DIR / ".env")
+load_dotenv(_REPO_ROOT / ".env")
+
+
+def _load_ist() -> tzinfo:
+    try:
+        return ZoneInfo("Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+def _clean_env(name: str, default: str = "") -> str:
+    """Read env var and strip whitespace plus accidental surrounding quotes from PaaS UIs."""
+    val = (os.getenv(name) or default).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    return val
+
+
+IST: tzinfo = _load_ist()
+
+
+@dataclass(frozen=True)
+class BranchScheduleConfig:
+    """Independent weekly posting frequency and spacing for a single branch."""
+
+    enabled: bool
+    posts_per_week_min: int
+    posts_per_week_max: int
+    min_gap_hours: float
+
+
+@dataclass(frozen=True)
+class QuietHoursConfig:
+    """IST time window during which the bot will not post (e.g. 00:00 -> 08:00)."""
+
+    enabled: bool
+    start_hour_ist: int  # 0-23 inclusive
+    end_hour_ist: int    # 0-23 exclusive (wraps past midnight if start > end)
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime settings for the standalone commentary & banter bot."""
+
+    telegram_bot_token: str
+    telegram_chat_id: int
+    league_database_url: str
+    state_database_url: str
+    gemini_api_key: str
+    gemini_primary_model: str
+    gemini_fallback_model: str
+    gemini_max_tool_calls: int
+    quiet_hours: QuietHoursConfig
+    global_min_gap_minutes: int
+    inactive_season_poll_hours: float
+    branch_schedules: Dict[str, BranchScheduleConfig]
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        chat_raw = _clean_env("TELEGRAM_CHAT_ID", "0")
+        try:
+            parsed_chat_id = int(chat_raw) if chat_raw else 0
+        except ValueError:
+            parsed_chat_id = 0
+
+        # TODO(user): Adjust quiet hours once you decide your preferred IST sleep window.
+        quiet_hours = QuietHoursConfig(
+            enabled=True,
+            start_hour_ist=2,  # 02:00 AM IST
+            end_hour_ist=8,    # 08:00 AM IST
+        )
+
+        # TODO(user): Tune weekly frequencies & min gaps per branch as you enable each phase.
+        branch_schedules: Dict[str, BranchScheduleConfig] = {
+            "hater_central": BranchScheduleConfig(
+                enabled=True,
+                posts_per_week_min=7,
+                posts_per_week_max=12,
+                min_gap_hours=6.0,
+            ),
+            "commentary": BranchScheduleConfig(
+                enabled=False,  # Phase 2
+                posts_per_week_min=2,
+                posts_per_week_max=4,
+                min_gap_hours=24.0,
+            ),
+            "pundits": BranchScheduleConfig(
+                enabled=False,  # Phase 3
+                posts_per_week_min=1,
+                posts_per_week_max=3,
+                min_gap_hours=36.0,
+            ),
+            "fans": BranchScheduleConfig(
+                enabled=False,  # Phase 4
+                posts_per_week_min=4,
+                posts_per_week_max=7,
+                min_gap_hours=12.0,
+            ),
+        }
+
+        return cls(
+            telegram_bot_token=_clean_env("TELEGRAM_BOT_TOKEN"),
+            telegram_chat_id=parsed_chat_id,
+            league_database_url=_clean_env("LEAGUE_DATABASE_URL"),
+            state_database_url=_clean_env("STATE_DATABASE_URL"),
+            gemini_api_key=_clean_env("GEMINI_API_KEY"),
+            gemini_primary_model=_clean_env("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash"),
+            gemini_fallback_model=_clean_env("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
+            gemini_max_tool_calls=5,
+            quiet_hours=quiet_hours,
+            # TODO(user): Minimum spacing between any two branches posting back-to-back.
+            global_min_gap_minutes=60,
+            # TODO(user): How often (hours) to check if `season_live` turned true while off-season.
+            inactive_season_poll_hours=12.0,
+            branch_schedules=branch_schedules,
+        )
+
+    @property
+    def has_state_db(self) -> bool:
+        """True when Option B (Bot State NeonDB) is configured."""
+        return bool(self.state_database_url)
+
+    def validate_required(self, require_telegram: bool = True) -> None:
+        """Validate required credentials (allow skipping Telegram for --dry-run)."""
+        missing = []
+        if not self.league_database_url:
+            missing.append("LEAGUE_DATABASE_URL")
+        if not self.gemini_api_key:
+            missing.append("GEMINI_API_KEY")
+        if require_telegram:
+            if not self.telegram_bot_token:
+                missing.append("TELEGRAM_BOT_TOKEN")
+            if not self.telegram_chat_id:
+                missing.append("TELEGRAM_CHAT_ID")
+        if missing:
+            raise RuntimeError(
+                f"Missing required environment variables: {', '.join(missing)}"
+            )
