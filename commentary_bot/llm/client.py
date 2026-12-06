@@ -115,11 +115,23 @@ class GeminiClient:
         fallback_model: str = "gemini-3.5-flash-lite",
         max_tool_calls: int = 5,
         *,
+        api_keys: Optional[Sequence[str]] = None,
         tool_model: Optional[str] = "gemini-3.5-flash-lite",
         fallback_models: Optional[Sequence[str]] = None,
         tool_rounds: int = 2,
     ) -> None:
-        self._client = genai.Client(api_key=api_key)
+        raw_keys: List[str] = []
+        source_keys = api_keys if api_keys is not None else (api_key,)
+        for item in source_keys:
+            for sub in str(item or "").split(","):
+                cleaned = sub.strip()
+                if cleaned and cleaned not in raw_keys:
+                    raw_keys.append(cleaned)
+        if not raw_keys:
+            raise ValueError("At least one Gemini API key is required.")
+
+        self._clients: List[genai.Client] = [genai.Client(api_key=k) for k in raw_keys]
+        self._client = self._clients[0]
         self._primary_model = primary_model.strip()
         self._tool_model = (tool_model or "").strip()
         self._max_tool_calls = max(1, int(max_tool_calls))
@@ -140,12 +152,20 @@ class GeminiClient:
         self._fallback_model = self._fallback_models[0] if self._fallback_models else ""
 
     @property
+    def _active_clients(self) -> List[genai.Client]:
+        """Support both multi-key `self._clients` and unit tests monkeypatching `self._client`."""
+        if len(self._clients) == 1 and self._client is not self._clients[0]:
+            return [self._client]
+        return list(self._clients)
+
+    @property
     def _writer_models(self) -> List[str]:
         return [self._primary_model, *self._fallback_models]
 
     @property
     def _use_two_stage(self) -> bool:
-        return bool(self._tool_model) and self._tool_model != self._primary_model
+        """Enable forced 2-wave research whenever `tool_model` is configured (even if equal to `primary_model`)."""
+        return bool(self._tool_model)
 
     async def _send_with_retry(
         self,
@@ -230,102 +250,126 @@ class GeminiClient:
             temperature=0.2,
         )
 
-        chat = self._client.aio.chats.create(
-            model=self._tool_model,
-            config=wave1_cfg,
-        )
-
-        pending_message: Any = research_brief
-        for wave_idx in range(1, self._tool_rounds + 1):
-            wave_cfg = (
-                wave1_cfg
-                if wave_idx == 1
-                else types.GenerateContentConfig(
-                    system_instruction=RESEARCHER_WAVE_2_SYSTEM_PROMPT,
-                    tools=tool_list,
-                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                    tool_config=types.ToolConfig(
-                        function_calling_config=types.FunctionCallingConfig(
-                            mode="ANY",
-                            allowed_function_names=deep_allowed,
-                        )
-                    ),
-                    temperature=0.3,
-                )
+        clients = self._active_clients
+        last_exc: Optional[Exception] = None
+        for key_idx, client in enumerate(clients):
+            chat = client.aio.chats.create(
+                model=self._tool_model,
+                config=wave1_cfg,
             )
 
-            try:
-                msg_to_send = pending_message
-                resp = await self._send_with_retry(
-                    lambda: chat.send_message(msg_to_send, config=wave_cfg),
-                    model_name=self._tool_model,
-                    stage_label=f"Stage1-Wave{wave_idx}",
-                    timeout_sec=TOOL_WAVE_TIMEOUT_SEC,
+            wave_dossier: List[Dict[str, Any]] = []
+            pending_message: Any = research_brief
+            key_failed = False
+
+            for wave_idx in range(1, self._tool_rounds + 1):
+                wave_cfg = (
+                    wave1_cfg
+                    if wave_idx == 1
+                    else types.GenerateContentConfig(
+                        system_instruction=RESEARCHER_WAVE_2_SYSTEM_PROMPT,
+                        tools=tool_list,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                        tool_config=types.ToolConfig(
+                            function_calling_config=types.FunctionCallingConfig(
+                                mode="ANY",
+                                allowed_function_names=deep_allowed,
+                            )
+                        ),
+                        temperature=0.3,
+                    )
                 )
-            except Exception as exc:
-                if wave_idx > 1 and len(dossier) > 1:
-                    logger.warning(
-                        "Stage 1 Wave %d on '%s' failed (%s); proceeding with %d already-gathered tool results.",
+
+                try:
+                    msg_to_send = pending_message
+                    resp = await self._send_with_retry(
+                        lambda: chat.send_message(msg_to_send, config=wave_cfg),
+                        model_name=self._tool_model,
+                        stage_label=f"Stage1-Key{key_idx + 1}-Wave{wave_idx}",
+                        timeout_sec=TOOL_WAVE_TIMEOUT_SEC,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    if wave_idx > 1 and wave_dossier:
+                        logger.warning(
+                            "Stage 1 Wave %d on '%s' (key #%d) failed (%s); proceeding with %d already-gathered tool results.",
+                            wave_idx,
+                            self._tool_model,
+                            key_idx + 1,
+                            exc,
+                            len(dossier) + len(wave_dossier),
+                        )
+                        break
+                    if key_idx + 1 < len(clients) and _is_transient_or_quota_error(exc):
+                        logger.warning(
+                            "Stage 1 '%s' key #%d hit limit/error (%s); failing over to key #%d.",
+                            self._tool_model,
+                            key_idx + 1,
+                            exc,
+                            key_idx + 2,
+                        )
+                        key_failed = True
+                        break
+                    raise
+
+                function_calls = list(getattr(resp, "function_calls", None) or [])
+                if not function_calls:
+                    logger.info(
+                        "Stage 1 Wave %d on '%s' returned no function calls; ending research early.",
                         wave_idx,
                         self._tool_model,
-                        exc,
-                        len(dossier),
                     )
                     break
-                raise
 
-            function_calls = list(getattr(resp, "function_calls", None) or [])
-            if not function_calls:
-                logger.info(
-                    "Stage 1 Wave %d on '%s' returned no function calls; ending research early.",
-                    wave_idx,
-                    self._tool_model,
-                )
+                response_parts: List[types.Part] = []
+                executed_this_wave = 0
+                for fc in function_calls:
+                    fn_name = str(getattr(fc, "name", "") or "")
+                    raw_args = getattr(fc, "args", None) or {}
+                    fn_args: Dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
+                    fc_id: Optional[str] = getattr(fc, "id", None)
+                    call_key = _canonical_call_key(fn_name, fn_args)
+
+                    if fn_name not in tool_map:
+                        tool_out: Dict[str, Any] = {"error": f"Unknown tool '{fn_name}'"}
+                    elif call_key in cache:
+                        tool_out = {
+                            "cached_duplicate": True,
+                            "note": "Identical tool call already executed earlier in this research session.",
+                            "data": cache[call_key],
+                        }
+                    elif executed_this_wave >= self._max_tool_calls:
+                        tool_out = {"skipped": "Per-wave tool execution cap reached."}
+                    else:
+                        executed_this_wave += 1
+                        res = tool_map[fn_name](**fn_args)
+                        tool_out = res if isinstance(res, dict) else {"result": res}
+                        cache[call_key] = tool_out
+                        if "error" not in tool_out:
+                            wave_dossier.append({"tool": fn_name, "args": fn_args, "result": tool_out})
+                        else:
+                            logger.info(
+                                "Stage 1 Wave %d tool '%s(%s)' returned error (excluded from writer dossier): %s",
+                                wave_idx,
+                                fn_name,
+                                fn_args,
+                                tool_out.get("error"),
+                            )
+
+                    part_kwargs: Dict[str, Any] = {"name": fn_name, "response": tool_out}
+                    if fc_id:
+                        part_kwargs["id"] = fc_id
+                    response_parts.append(types.Part.from_function_response(**part_kwargs))
+
+                pending_message = response_parts
+
+            dossier.extend(wave_dossier)
+            if not key_failed:
                 break
 
-            response_parts: List[types.Part] = []
-            executed_this_wave = 0
-            for fc in function_calls:
-                fn_name = str(getattr(fc, "name", "") or "")
-                raw_args = getattr(fc, "args", None) or {}
-                fn_args: Dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
-                fc_id: Optional[str] = getattr(fc, "id", None)
-                call_key = _canonical_call_key(fn_name, fn_args)
-
-                if fn_name not in tool_map:
-                    tool_out: Dict[str, Any] = {"error": f"Unknown tool '{fn_name}'"}
-                elif call_key in cache:
-                    tool_out = {
-                        "cached_duplicate": True,
-                        "note": "Identical tool call already executed earlier in this research session.",
-                        "data": cache[call_key],
-                    }
-                elif executed_this_wave >= self._max_tool_calls:
-                    tool_out = {"skipped": "Per-wave tool execution cap reached."}
-                else:
-                    executed_this_wave += 1
-                    res = tool_map[fn_name](**fn_args)
-                    tool_out = res if isinstance(res, dict) else {"result": res}
-                    cache[call_key] = tool_out
-                    if "error" not in tool_out:
-                        dossier.append({"tool": fn_name, "args": fn_args, "result": tool_out})
-                    else:
-                        logger.info(
-                            "Stage 1 Wave %d tool '%s(%s)' returned error (excluded from writer dossier): %s",
-                            wave_idx,
-                            fn_name,
-                            fn_args,
-                            tool_out.get("error"),
-                        )
-
-                part_kwargs: Dict[str, Any] = {"name": fn_name, "response": tool_out}
-                if fc_id:
-                    part_kwargs["id"] = fc_id
-                response_parts.append(types.Part.from_function_response(**part_kwargs))
-
-            pending_message = response_parts
-
         if len(dossier) <= preseed_count and len(tool_map) > preseed_count:
+            if last_exc is not None:
+                raise last_exc
             raise RuntimeError(
                 f"Stage 1 on '{self._tool_model}' produced no valid tool outputs beyond pre-seeded context."
             )
@@ -356,6 +400,7 @@ class GeminiClient:
 
     async def _call_writer_once(
         self,
+        client: genai.Client,
         model_name: str,
         system_prompt: str,
         writer_prompt: str,
@@ -367,7 +412,7 @@ class GeminiClient:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             temperature=temperature,
         )
-        chat = self._client.aio.chats.create(
+        chat = client.aio.chats.create(
             model=model_name,
             config=config,
         )
@@ -410,70 +455,87 @@ class GeminiClient:
         dossier: Sequence[Dict[str, Any]],
         temperature: float,
     ) -> str:
-        """Run Stage 2 across `[primary_model, *fallback_models]` reusing the Stage 1 dossier."""
+        """Run Stage 2 across `[primary_model, *fallback_models]`, exhausting all API keys per model first."""
         writer_prompt = self._build_writer_prompt(user_prompt, dossier)
         models_to_try = self._writer_models
+        clients = self._active_clients
         last_exc: Optional[Exception] = None
 
         for model_idx, model_name in enumerate(models_to_try):
-            for attempt in range(1, 3):
-                try:
-                    text = await self._call_writer_once(
-                        model_name=model_name,
-                        system_prompt=system_prompt,
-                        writer_prompt=writer_prompt,
-                        temperature=temperature,
-                    )
-                    logger.info("Stage 2 synthesis succeeded using writer model '%s'.", model_name)
-                    return text
-                except Exception as exc:
-                    last_exc = exc
-                    has_next_model = model_idx + 1 < len(models_to_try)
-
-                    if _is_daily_quota_error(exc):
-                        if has_next_model:
-                            logger.warning(
-                                "Daily RPD quota exhausted on writer '%s'; failing over immediately to '%s'.",
-                                model_name,
-                                models_to_try[model_idx + 1],
-                            )
-                            break
-                        raise
-
-                    if not _is_transient_or_quota_error(exc):
-                        if has_next_model:
-                            logger.warning(
-                                "Writer model '%s' failed (%s); switching to fallback '%s'.",
-                                model_name,
-                                exc,
-                                models_to_try[model_idx + 1],
-                            )
-                            break
-                        raise
-
-                    if attempt < 2:
-                        backoff = 2.5 * attempt
-                        logger.warning(
-                            "Transient Gemini error on writer '%s' attempt %d/2 (%s); retrying in %.1fs...",
-                            model_name,
-                            attempt,
-                            type(exc).__name__,
-                            backoff,
+            for key_idx, client in enumerate(clients):
+                has_next_target = (key_idx + 1 < len(clients)) or (model_idx + 1 < len(models_to_try))
+                next_label = (
+                    f"{model_name} (key #{key_idx + 2})"
+                    if key_idx + 1 < len(clients)
+                    else f"{models_to_try[model_idx + 1]} (key #1)"
+                )
+                for attempt in range(1, 3):
+                    try:
+                        text = await self._call_writer_once(
+                            client=client,
+                            model_name=model_name,
+                            system_prompt=system_prompt,
+                            writer_prompt=writer_prompt,
+                            temperature=temperature,
                         )
-                        await asyncio.sleep(backoff)
-                    elif has_next_model:
-                        logger.warning(
-                            "Writer model '%s' exhausted retries (%s); falling back to '%s'.",
+                        logger.info(
+                            "Stage 2 synthesis succeeded using writer model '%s' (key #%d).",
                             model_name,
-                            type(exc).__name__,
-                            models_to_try[model_idx + 1],
+                            key_idx + 1,
                         )
+                        return text
+                    except Exception as exc:
+                        last_exc = exc
+
+                        if _is_daily_quota_error(exc):
+                            if has_next_target:
+                                logger.warning(
+                                    "Daily RPD quota exhausted on writer '%s' (key #%d); failing over immediately to %s.",
+                                    model_name,
+                                    key_idx + 1,
+                                    next_label,
+                                )
+                                break
+                            raise
+
+                        if not _is_transient_or_quota_error(exc):
+                            if has_next_target:
+                                logger.warning(
+                                    "Writer model '%s' (key #%d) failed (%s); switching to %s.",
+                                    model_name,
+                                    key_idx + 1,
+                                    exc,
+                                    next_label,
+                                )
+                                break
+                            raise
+
+                        if attempt < 2:
+                            backoff = 2.5 * attempt
+                            logger.warning(
+                                "Transient Gemini error on writer '%s' (key #%d) attempt %d/2 (%s); retrying in %.1fs...",
+                                model_name,
+                                key_idx + 1,
+                                attempt,
+                                type(exc).__name__,
+                                backoff,
+                            )
+                            await asyncio.sleep(backoff)
+                        elif has_next_target:
+                            logger.warning(
+                                "Writer model '%s' (key #%d) exhausted retries (%s); falling back to %s.",
+                                model_name,
+                                key_idx + 1,
+                                type(exc).__name__,
+                                next_label,
+                            )
 
         assert last_exc is not None
         raise last_exc
 
     async def _call_model_with_afc(
         self,
+        client: genai.Client,
         model_name: str,
         system_prompt: str,
         user_prompt: str,
@@ -489,7 +551,7 @@ class GeminiClient:
             ),
             temperature=temperature,
         )
-        chat = self._client.aio.chats.create(
+        chat = client.aio.chats.create(
             model=model_name,
             config=config,
         )
@@ -547,47 +609,58 @@ class GeminiClient:
         temperature: float,
     ) -> str:
         models_to_try = self._writer_models
+        clients = self._active_clients
         last_exc: Optional[Exception] = None
         for model_idx, model_name in enumerate(models_to_try):
-            for attempt in range(1, 3):
-                try:
-                    return await self._call_model_with_afc(
-                        model_name=model_name,
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        tools=tools,
-                        temperature=temperature,
-                    )
-                except Exception as exc:
-                    last_exc = exc
-                    has_next_model = model_idx + 1 < len(models_to_try)
-                    if _is_daily_quota_error(exc) or not _is_transient_or_quota_error(exc):
-                        if has_next_model:
+            for key_idx, client in enumerate(clients):
+                has_next_target = (key_idx + 1 < len(clients)) or (model_idx + 1 < len(models_to_try))
+                next_label = (
+                    f"{model_name} (key #{key_idx + 2})"
+                    if key_idx + 1 < len(clients)
+                    else f"{models_to_try[model_idx + 1]} (key #1)"
+                )
+                for attempt in range(1, 3):
+                    try:
+                        return await self._call_model_with_afc(
+                            client=client,
+                            model_name=model_name,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            tools=tools,
+                            temperature=temperature,
+                        )
+                    except Exception as exc:
+                        last_exc = exc
+                        if _is_daily_quota_error(exc) or not _is_transient_or_quota_error(exc):
+                            if has_next_target:
+                                logger.warning(
+                                    "Model '%s' (key #%d) failed (%s); switching to %s.",
+                                    model_name,
+                                    key_idx + 1,
+                                    exc,
+                                    next_label,
+                                )
+                                break
+                            raise
+                        if attempt < 2:
+                            backoff = 2.5 * attempt
                             logger.warning(
-                                "Model '%s' failed (%s); switching to fallback '%s'.",
+                                "Transient Gemini error on '%s' (key #%d) attempt %d/2 (%s); retrying in %.1fs...",
                                 model_name,
-                                exc,
-                                models_to_try[model_idx + 1],
+                                key_idx + 1,
+                                attempt,
+                                type(exc).__name__,
+                                backoff,
                             )
-                            break
-                        raise
-                    if attempt < 2:
-                        backoff = 2.5 * attempt
-                        logger.warning(
-                            "Transient Gemini error on '%s' attempt %d/2 (%s); retrying in %.1fs...",
-                            model_name,
-                            attempt,
-                            type(exc).__name__,
-                            backoff,
-                        )
-                        await asyncio.sleep(backoff)
-                    elif has_next_model:
-                        logger.warning(
-                            "Model '%s' exhausted retries (%s); falling back to '%s'.",
-                            model_name,
-                            type(exc).__name__,
-                            models_to_try[model_idx + 1],
-                        )
+                            await asyncio.sleep(backoff)
+                        elif has_next_target:
+                            logger.warning(
+                                "Model '%s' (key #%d) exhausted retries (%s); falling back to %s.",
+                                model_name,
+                                key_idx + 1,
+                                type(exc).__name__,
+                                next_label,
+                            )
         assert last_exc is not None
         raise last_exc
 

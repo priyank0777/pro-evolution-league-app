@@ -50,11 +50,22 @@ def get_season_context(
         elif m.status == "disputed":
             disputed_fixtures.append(summary)
 
-    # League-wide accepted stats
+    # League-wide accepted + official (accepted + auto_drawn) stats
     accepted = snapshot.accepted_matches
-    total_goals = sum((m.home_score or 0) + (m.away_score or 0) for m in accepted)
-    draws = sum(1 for m in accepted if m.home_score == m.away_score)
-    decisive = len(accepted) - draws
+    official = snapshot.official_matches
+    auto_drawn_count = sum(1 for m in official if m.status == "auto_drawn")
+    total_goals = sum((m.home_score or 0) + (m.away_score or 0) for m in official)
+    accepted_draws = sum(
+        1
+        for m in accepted
+        if m.home_score is not None and m.home_score == m.away_score
+    )
+    official_draws = sum(
+        1
+        for m in official
+        if m.home_score is not None and m.home_score == m.away_score
+    )
+    decisive = len(official) - official_draws
 
     # Live climb windows: teams with pending matches in target_mw that can overtake a higher team
     table = snapshot.latest_standings
@@ -90,11 +101,14 @@ def get_season_context(
         "total_matchweeks": snapshot.total_matchweeks,
         "max_official_mw": snapshot.max_official_mw,
         "league_totals": {
+            "official_matches": len(official),
             "accepted_matches": len(accepted),
+            "auto_drawn_matches": auto_drawn_count,
             "total_goals": total_goals,
-            "avg_goals_per_match": round(total_goals / len(accepted), 2) if accepted else 0.0,
+            "avg_goals_per_match": round(total_goals / len(official), 2) if official else 0.0,
             "decisive_wins": decisive,
-            "draws": draws,
+            "draws": official_draws,
+            "played_draws": accepted_draws,
         },
         "matchweek_status_counts": dict(status_counts),
         "pending_fixtures": pending_fixtures,
@@ -142,7 +156,7 @@ def query_standings_timeline(
     title/wooden-spoon gaps, and tiebreaker edges.
     """
     upper = min(to_mw, snapshot.max_official_mw) if to_mw is not None else snapshot.max_official_mw
-    lower = max(1, from_mw)
+    lower = min(max(1, from_mw), max(1, upper))
 
     if snapshot.max_official_mw <= 0:
         zero_rows = snapshot.standings_timeline.get(0, [])
@@ -206,7 +220,7 @@ def query_player_timeline(
     rk_col, chg_col = rank_key_map[valid_metric]
 
     upper = min(to_mw, snapshot.max_official_mw) if to_mw is not None else snapshot.max_official_mw
-    lower = max(1, from_mw)
+    lower = min(max(1, from_mw), max(1, upper))
 
     if snapshot.max_official_mw <= 0:
         return {"max_official_mw": 0, "metric": valid_metric, "view": view, "players": []}

@@ -1,14 +1,15 @@
-"""Lightweight async httpx Telegram Bot API sendMessage client with retries & token redaction."""
+"""Lightweight async httpx Telegram Bot API client (sendMessage + sendPhoto) with retries & token redaction."""
 
 import asyncio
 import logging
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
 TELEGRAM_MAX_MESSAGE_LEN = 4096
+TELEGRAM_MAX_CAPTION_LEN = 1024
 TELEGRAM_MAX_RETRIES = 3
 
 
@@ -25,20 +26,18 @@ class TelegramSender:
             return msg.replace(self._bot_token, "<REDACTED_BOT_TOKEN>")
         return msg
 
-    async def send_message(self, text: str) -> int:
-        """Send a plain-text message to Telegram with 429 retry_after & transient retry handling."""
-        safe_text = text[:TELEGRAM_MAX_MESSAGE_LEN] if len(text) > TELEGRAM_MAX_MESSAGE_LEN else text
-        payload = {
-            "chat_id": self._chat_id,
-            "text": safe_text,
-            "disable_web_page_preview": True,
-        }
-
+    async def _post_with_retries(
+        self,
+        endpoint: str,
+        request_factory: Callable[[httpx.AsyncClient], Any],
+        timeout_sec: float = 15.0,
+    ) -> int:
         last_err = "Unknown Telegram error"
+        url = f"{self._base_url}/{endpoint}"
         for attempt in range(1, TELEGRAM_MAX_RETRIES + 1):
             try:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(f"{self._base_url}/sendMessage", json=payload)
+                async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                    resp = await request_factory(client, url)
 
                 if resp.status_code == 429:
                     retry_after = 5.0
@@ -49,7 +48,8 @@ class TelegramSender:
                         pass
                     wait_sec = min(60.0, max(1.0, retry_after))
                     logger.warning(
-                        "Telegram rate limit (429) on attempt %d/%d; sleeping %.1fs...",
+                        "Telegram rate limit (429) on %s attempt %d/%d; sleeping %.1fs...",
+                        endpoint,
                         attempt,
                         TELEGRAM_MAX_RETRIES,
                         wait_sec,
@@ -61,8 +61,9 @@ class TelegramSender:
                 if resp.status_code >= 500 and attempt < TELEGRAM_MAX_RETRIES:
                     backoff = 2.0 * attempt
                     logger.warning(
-                        "Telegram server error (%d) on attempt %d/%d; retrying in %.1fs...",
+                        "Telegram server error (%d) on %s attempt %d/%d; retrying in %.1fs...",
                         resp.status_code,
+                        endpoint,
                         attempt,
                         TELEGRAM_MAX_RETRIES,
                         backoff,
@@ -81,7 +82,8 @@ class TelegramSender:
                 if attempt < TELEGRAM_MAX_RETRIES:
                     backoff = 2.0 * attempt
                     logger.warning(
-                        "Telegram network error on attempt %d/%d (%s); retrying in %.1fs...",
+                        "Telegram network error on %s attempt %d/%d (%s); retrying in %.1fs...",
+                        endpoint,
                         attempt,
                         TELEGRAM_MAX_RETRIES,
                         type(exc).__name__,
@@ -101,4 +103,37 @@ class TelegramSender:
                 last_err = self._redact(f"{type(exc).__name__}: {exc}")
                 break
 
-        raise RuntimeError(f"Telegram send_message failed: {last_err}")
+        raise RuntimeError(f"Telegram {endpoint} failed: {last_err}")
+
+    async def send_message(self, text: str) -> int:
+        """Send a plain-text message to Telegram with 429 retry_after & transient retry handling."""
+        safe_text = text[:TELEGRAM_MAX_MESSAGE_LEN] if len(text) > TELEGRAM_MAX_MESSAGE_LEN else text
+        payload = {
+            "chat_id": self._chat_id,
+            "text": safe_text,
+            "disable_web_page_preview": True,
+        }
+        return await self._post_with_retries(
+            "sendMessage",
+            lambda client, url: client.post(url, json=payload),
+        )
+
+    async def send_photo(
+        self,
+        photo_bytes: bytes,
+        caption: Optional[str] = None,
+        filename: str = "tweet.png",
+    ) -> int:
+        """Send a PNG/JPEG image to Telegram with optional caption and retry handling."""
+        data: Dict[str, Any] = {"chat_id": str(self._chat_id)}
+        if caption:
+            data["caption"] = caption[:TELEGRAM_MAX_CAPTION_LEN]
+        return await self._post_with_retries(
+            "sendPhoto",
+            lambda client, url: client.post(
+                url,
+                data=data,
+                files={"photo": (filename, photo_bytes, "image/png")},
+            ),
+            timeout_sec=30.0,
+        )

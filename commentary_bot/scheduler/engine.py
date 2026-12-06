@@ -12,17 +12,20 @@ from commentary_bot.config import BranchScheduleConfig, IST, QuietHoursConfig, S
 from commentary_bot.db.snapshot import load_season_snapshot
 from commentary_bot.db.state_store import PostRecord, StateStore
 from commentary_bot.delivery.telegram import TelegramSender
+from commentary_bot.delivery.tweet_card import render_tweet_png
 from commentary_bot.llm.client import GeminiClient
 
 logger = logging.getLogger(__name__)
 
 
 def _in_quiet_hours(hour: int, quiet: QuietHoursConfig) -> bool:
-    if not quiet.enabled or quiet.start_hour_ist == quiet.end_hour_ist:
+    start_h = quiet.start_hour_ist % 24
+    end_h = quiet.end_hour_ist % 24
+    if not quiet.enabled or start_h == end_h:
         return False
-    if quiet.start_hour_ist < quiet.end_hour_ist:
-        return quiet.start_hour_ist <= hour < quiet.end_hour_ist
-    return hour >= quiet.start_hour_ist or hour < quiet.end_hour_ist
+    if start_h < end_h:
+        return start_h <= hour < end_h
+    return hour >= start_h or hour < end_h
 
 
 def _shift_out_of_quiet_hours(dt_ist: datetime, quiet: QuietHoursConfig) -> datetime:
@@ -30,7 +33,7 @@ def _shift_out_of_quiet_hours(dt_ist: datetime, quiet: QuietHoursConfig) -> date
         return dt_ist
 
     target = dt_ist.replace(
-        hour=quiet.end_hour_ist,
+        hour=quiet.end_hour_ist % 24,
         minute=random.randint(2, 45),
         second=0,
         microsecond=0,
@@ -82,15 +85,25 @@ class SchedulerEngine:
 
     def _init_schedules(self) -> None:
         now_ist = datetime.now(IST)
+        boot_triggered = False
         for name, branch in self._branches.items():
             sched = self._settings.branch_schedules.get(name)
             if sched and sched.enabled:
-                slot = _compute_next_slot(
-                    now_ist, sched, self._settings.quiet_hours, initial_boot=True
-                )
+                if self._settings.trigger_on_boot and not boot_triggered:
+                    slot = now_ist
+                    boot_triggered = True
+                    logger.info(
+                        "TRIGGER_ON_BOOT=true: running '%s' immediately at %s",
+                        branch.name,
+                        slot.isoformat(),
+                    )
+                else:
+                    slot = _compute_next_slot(
+                        now_ist, sched, self._settings.quiet_hours, initial_boot=True
+                    )
+                    logger.info("Scheduled initial '%s' run at %s", branch.name, slot.isoformat())
                 self._next_run[name] = slot
                 self._failure_streaks[name] = 0
-                logger.info("Scheduled initial '%s' run at %s", branch.name, slot.isoformat())
 
     async def run_forever(self) -> None:
         """Sleep until each branch's next slot, execute, deliver, and reschedule safely."""
@@ -168,7 +181,18 @@ class SchedulerEngine:
                 state_store=self._state_store,
                 llm_client=self._llm_client,
             )
-            msg_id = await self._telegram_sender.send_message(result.text)
+            if self._settings.tweet_card_image and branch_name == "hater_central":
+                try:
+                    png_bytes = await asyncio.to_thread(render_tweet_png, result.text, now_ist=now_ist)
+                    msg_id = await self._telegram_sender.send_photo(png_bytes)
+                except Exception as exc:
+                    logger.warning(
+                        "Tweet card PNG rendering/upload failed (%s); falling back to plain text.",
+                        exc,
+                    )
+                    msg_id = await self._telegram_sender.send_message(result.text)
+            else:
+                msg_id = await self._telegram_sender.send_message(result.text)
             await self._state_store.record_post(
                 PostRecord(
                     branch=branch.name,

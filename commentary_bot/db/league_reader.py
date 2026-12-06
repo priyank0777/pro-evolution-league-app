@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import psycopg
@@ -338,4 +339,7 @@ async def fetch_league_bundle(
                 logger.error("NeonDB read failed after %d attempts.", DB_MAX_RETRIES)
 
     assert last_exc is not None
-    raise RuntimeError(f"Database connection failed after {DB_MAX_RETRIES} retries: {type(last_exc).__name__}") from last_exc
+    redacted_msg = re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:<REDACTED>@", str(last_exc))
+    raise RuntimeError(
+        f"Database connection failed after {DB_MAX_RETRIES} retries ({type(last_exc).__name__}): {redacted_msg}"
+    ) from None

@@ -17,6 +17,7 @@ from commentary_bot.config import Settings  # noqa: E402
 from commentary_bot.db.snapshot import load_season_snapshot  # noqa: E402
 from commentary_bot.db.state_store import MemoryStateStore, PostRecord  # noqa: E402
 from commentary_bot.delivery.telegram import TelegramSender  # noqa: E402
+from commentary_bot.delivery.tweet_card import render_tweet_png  # noqa: E402
 from commentary_bot.llm.client import GeminiClient  # noqa: E402
 
 logging.basicConfig(
@@ -35,6 +36,8 @@ async def _run(
     count: int,
     forced_format: Optional[str],
     show_scratchpad: bool,
+    save_image: Optional[str],
+    force_text: bool,
 ) -> None:
     settings = Settings.from_env()
     settings.validate_required(require_telegram=send)
@@ -57,6 +60,7 @@ async def _run(
 
     llm_client = GeminiClient(
         api_key=settings.gemini_api_key,
+        api_keys=settings.gemini_api_keys,
         primary_model=settings.gemini_primary_model,
         fallback_model=settings.gemini_fallback_model,
         max_tool_calls=settings.gemini_max_tool_calls,
@@ -94,9 +98,24 @@ async def _run(
             f"meta -> angle={result.angle} | format={result.format_style} | targets={result.focal_targets}"
         )
 
+        use_image = settings.tweet_card_image and not force_text and branch.name == "hater_central"
+        png_bytes: Optional[bytes] = None
+        if use_image or save_image:
+            png_bytes = await asyncio.to_thread(render_tweet_png, result.text)
+            if save_image:
+                out_path = Path(save_image)
+                if count > 1:
+                    out_path = out_path.with_name(f"{out_path.stem}_{idx}{out_path.suffix}")
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(png_bytes)
+                print(f"Saved tweet card PNG -> {out_path}")
+
         if send:
             sender = TelegramSender(settings.telegram_bot_token, settings.telegram_chat_id)
-            msg_id = await sender.send_message(result.text)
+            if use_image and png_bytes is not None:
+                msg_id = await sender.send_photo(png_bytes)
+            else:
+                msg_id = await sender.send_message(result.text)
             print(f"Sent to Telegram! message_id={msg_id}")
 
 
@@ -110,9 +129,11 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=1, help="Generate N consecutive posts to test cooldowns & format rotation")
     parser.add_argument("--format", choices=FORMAT_STYLES, default=None, help="Force a specific tweet format")
     parser.add_argument("--show-scratchpad", action="store_true", help="Print Gemini's internal pun scratchpad")
+    parser.add_argument("--save-image", default=None, help="Save rendered X.com tweet PNG to path")
+    parser.add_argument("--text-only", action="store_true", help="Force plain-text Telegram delivery even if TWEET_CARD_IMAGE=true")
     args = parser.parse_args()
 
-    if sys.platform == "win32":
+    if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     asyncio.run(
@@ -123,6 +144,8 @@ def main() -> None:
             count=args.count,
             forced_format=args.format,
             show_scratchpad=bool(args.show_scratchpad),
+            save_image=args.save_image,
+            force_text=bool(args.text_only),
         )
     )
 

@@ -50,6 +50,7 @@ async def _async_main() -> None:
 
     llm_client = GeminiClient(
         api_key=settings.gemini_api_key,
+        api_keys=settings.gemini_api_keys,
         primary_model=settings.gemini_primary_model,
         fallback_model=settings.gemini_fallback_model,
         max_tool_calls=settings.gemini_max_tool_calls,
@@ -90,7 +91,7 @@ async def _async_main() -> None:
 
 
 def main() -> None:
-    if sys.platform == "win32":
+    if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
         asyncio.run(_async_main())

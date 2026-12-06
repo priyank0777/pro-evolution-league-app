@@ -75,6 +75,7 @@ def build_user_prompt(
     excluded_angles: Sequence[str] = (),
     candidate_leads: Sequence[Dict[str, Any]] = (),
     preferred_format: str = "",
+    recent_posts: Sequence[str] = (),
 ) -> str:
     """Build the generic per-post prompt with matchweek state, leads, format, and cooldowns."""
     parts = [
@@ -108,6 +109,17 @@ def build_user_prompt(
             "COOLDOWN — Avoid repeating these recently used angles if another strong angle is available: "
             + ", ".join(excluded_angles)
         )
+    if recent_posts:
+        history_lines = "\n".join(
+            f"[{idx}] {post.strip()}"
+            for idx, post in enumerate(recent_posts, start=1)
+            if post and post.strip()
+        )
+        if history_lines:
+            parts.append(
+                "RECENT POSTS ALREADY PUBLISHED (DO NOT copy or reuse their openers, metaphors, catchphrases, or closers — write something genuinely fresh):\n"
+                + history_lines
+            )
 
     parts.append(f"Write in the voice of {persona.handle} and follow the required OUTPUT FORMAT.")
     return "\n\n".join(parts)

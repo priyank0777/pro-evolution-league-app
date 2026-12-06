@@ -52,13 +52,56 @@ def _extract_json_block(raw: str) -> str:
     return cleaned
 
 
+def _normalize_target_token(target: str) -> str:
+    """Normalize 'team:Galaxy11' / 'player:Chitin' / 'Galaxy11' to lowercase bare name for cooldown matching."""
+    raw = str(target or "").strip().lower()
+    if ":" in raw:
+        raw = raw.split(":", 1)[1].strip()
+    return raw.lstrip("@")
+
+
+def _coerce_targets(raw_targets: Any) -> Tuple[str, ...]:
+    if isinstance(raw_targets, str):
+        items = [s.strip() for s in raw_targets.split(",") if s.strip()]
+        return tuple(items)
+    if isinstance(raw_targets, (list, tuple, set)):
+        return tuple(str(t).strip() for t in raw_targets if str(t).strip())
+    return ()
+
+
+def _unescape_json_string_fragment(fragment: str) -> str:
+    """Safely unescape a regex-captured JSON string value without corrupting UTF-8 emojis."""
+    try:
+        return str(json.loads(f'"{fragment}"'))
+    except Exception:
+        return (
+            fragment.replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+            .replace('\\"', '"')
+            .replace("\\\\", "\\")
+        )
+
+
+def _infer_targets_from_text(text: str, snapshot: SeasonSnapshot) -> Tuple[str, ...]:
+    """Fallback target detector when malformed JSON drops `focal_targets`."""
+    low = text.lower()
+    found: List[str] = []
+    for t in snapshot.teams:
+        if t.name.lower() in low:
+            found.append(f"team:{t.name}")
+    for p in snapshot.players:
+        if p.name.lower() in low or p.efootball_username.lower() in low:
+            found.append(f"player:{p.name}")
+    return tuple(found[:3])
+
+
 def _parse_llm_json(raw: str, default_format: str) -> BranchResult:
     candidate = _extract_json_block(raw)
     try:
         data: Dict[str, Any] = json.loads(candidate)
         text = str(data.get("text") or "").strip()
-        targets_raw = data.get("focal_targets") or []
-        targets = tuple(str(t) for t in targets_raw if t)
+        targets = _coerce_targets(data.get("focal_targets"))
         angle = str(data.get("angle") or "general").strip()
         fmt = str(data.get("format_style") or default_format).strip()
         scratchpad = str(data.get("scratchpad") or "").strip()
@@ -74,7 +117,7 @@ def _parse_llm_json(raw: str, default_format: str) -> BranchResult:
         # Try regex extraction of "text" before giving up, and never leak raw JSON/scratchpad
         match = re.search(r'"text"\s*:\s*"((?:\\.|[^"\\])+)"', candidate)
         if match:
-            unescaped = bytes(match.group(1), "utf-8").decode("unicode_escape")
+            unescaped = _unescape_json_string_fragment(match.group(1))
             return BranchResult(
                 text=unescaped.strip(),
                 focal_targets=(),
@@ -85,6 +128,9 @@ def _parse_llm_json(raw: str, default_format: str) -> BranchResult:
             raise RuntimeError("Gemini returned malformed JSON containing scratchpad; aborting post.")
         logger.warning("HaterCentral output was plain text rather than JSON; framing raw text.")
 
+    if "{" in raw and ('"text"' in raw or '"focal_targets"' in raw):
+        raise RuntimeError("Gemini returned empty or unparseable JSON payload; aborting post.")
+
     return BranchResult(
         text=_extract_json_block(raw),
         focal_targets=(),
@@ -93,7 +139,7 @@ def _parse_llm_json(raw: str, default_format: str) -> BranchResult:
     )
 
 
-def _ensure_tweet_frame(text: str, handle_header: str = "Hater Central (@HaterCentral_)") -> str:
+def _ensure_tweet_frame(text: str, handle_header: str = "Hater Central (@TheHaterCentral)") -> str:
     """Guarantee the tweet header, blank-line spacing, and engagement footer while preserving body breaks."""
     raw_lines = [ln.rstrip() for ln in text.strip().splitlines()]
     if not any(ln.strip() for ln in raw_lines):
@@ -105,7 +151,7 @@ def _ensure_tweet_frame(text: str, handle_header: str = "Hater Central (@HaterCe
     while raw_lines and not raw_lines[-1].strip():
         raw_lines.pop()
 
-    if "@HaterCentral_" not in raw_lines[0]:
+    if "@TheHaterCentral" not in raw_lines[0]:
         raw_lines.insert(0, handle_header)
 
     if "💬" not in raw_lines[-1] or "❤️" not in raw_lines[-1]:
@@ -136,6 +182,17 @@ def _ensure_tweet_frame(text: str, handle_header: str = "Hater Central (@HaterCe
     return f"{header}\n\n{body}\n\n{footer}" if body else f"{header}\n\n{footer}"
 
 
+def _strip_tweet_chrome(text: str, max_chars: int = 380) -> str:
+    """Extract compact post body (without X header/footer) for anti-repetition memory."""
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    if lines and ("@TheHaterCentral" in lines[0] or "@HaterCentral_" in lines[0]):
+        lines = lines[1:]
+    if lines and "💬" in lines[-1] and "❤️" in lines[-1]:
+        lines = lines[:-1]
+    body = " / ".join(lines)
+    return (body[: max_chars - 3] + "...") if len(body) > max_chars else body
+
+
 class HaterCentralBranch(BaseBranch):
     """Generates Hater Central X-style roasts with Python Director + Format Rotation."""
 
@@ -154,6 +211,10 @@ class HaterCentralBranch(BaseBranch):
             n_targets=persona.cooldown.avoid_last_n_targets,
             n_angles=persona.cooldown.avoid_last_n_angles,
         )
+        recent_records = await state_store.get_recent_posts(branch=self.name, limit=3)
+        recent_post_bodies = [
+            _strip_tweet_chrome(rec.message_text) for rec in recent_records if rec.message_text
+        ]
 
         if forced_format and forced_format in FORMAT_STYLES:
             preferred_format = forced_format
@@ -164,11 +225,26 @@ class HaterCentralBranch(BaseBranch):
 
         # Python Director: pre-scan anomalies in RAM and sample 3 fresh leads from top pool
         all_anomalies = scan_anomalies(snapshot).get("anomalies", [])
+        excluded_norm = {_normalize_target_token(t) for t in excluded_targets if t}
+        excluded_angles_norm = {a.strip().lower() for a in excluded_angles if a}
+
+        def _is_target_excluded(target_id: str) -> bool:
+            if not target_id or not excluded_norm:
+                return False
+            if target_id in excluded_targets:
+                return True
+            norm = _normalize_target_token(target_id)
+            if norm in excluded_norm:
+                return True
+            if target_id.startswith("match:"):
+                return any(ex in norm for ex in excluded_norm if len(ex) >= 3)
+            return False
+
         fresh_leads: List[Dict[str, Any]] = [
             a
             for a in all_anomalies
-            if a.get("target_id") not in excluded_targets
-            and a.get("type") not in excluded_angles
+            if not _is_target_excluded(str(a.get("target_id") or ""))
+            and str(a.get("type") or "").lower() not in excluded_angles_norm
         ]
         pool = (fresh_leads or all_anomalies)[:6]
         candidate_leads = random.sample(pool, k=min(3, len(pool))) if pool else []
@@ -186,6 +262,7 @@ class HaterCentralBranch(BaseBranch):
             excluded_angles=excluded_angles,
             candidate_leads=candidate_leads,
             preferred_format=preferred_format,
+            recent_posts=recent_post_bodies,
         )
 
         tools = build_gemini_tools(snapshot)
@@ -198,9 +275,10 @@ class HaterCentralBranch(BaseBranch):
 
         parsed = _parse_llm_json(raw_output, default_format=preferred_format)
         framed_text = _ensure_tweet_frame(parsed.text)
+        final_targets = parsed.focal_targets or _infer_targets_from_text(parsed.text, snapshot)
         return BranchResult(
             text=framed_text,
-            focal_targets=parsed.focal_targets,
+            focal_targets=final_targets,
             angle=parsed.angle,
             format_style=parsed.format_style,
             scratchpad=parsed.scratchpad,

@@ -41,6 +41,27 @@ def _parse_model_list(raw: str) -> Tuple[str, ...]:
     return tuple(seen)
 
 
+def _parse_api_keys(*raw_values: str) -> Tuple[str, ...]:
+    """Collect unique non-empty API keys from comma-separated strings or multiple env vars."""
+    seen = []
+    for raw in raw_values:
+        for item in (raw or "").split(","):
+            cleaned = item.strip().strip("'\"")
+            if cleaned and "replace-with" not in cleaned and cleaned not in seen:
+                seen.append(cleaned)
+    return tuple(seen)
+
+
+def _normalize_postgres_url(url: str) -> str:
+    """Normalize SQLAlchemy / Heroku Postgres schemes so raw libpq/psycopg connects cleanly."""
+    if not url:
+        return ""
+    for prefix in ("postgresql+psycopg://", "postgresql+psycopg2://", "postgresql+asyncpg://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql://" + url[len(prefix) :]
+    return url
+
+
 IST: tzinfo = _load_ist()
 
 
@@ -72,12 +93,15 @@ class Settings:
     league_database_url: str
     state_database_url: str
     gemini_api_key: str
+    gemini_api_keys: Tuple[str, ...]
     gemini_primary_model: str
     gemini_tool_model: str
     gemini_fallback_model: str
     gemini_fallback_models: Tuple[str, ...]
     gemini_tool_rounds: int
     gemini_max_tool_calls: int
+    tweet_card_image: bool
+    trigger_on_boot: bool
     quiet_hours: QuietHoursConfig
     global_min_gap_minutes: int
     inactive_season_poll_hours: float
@@ -141,18 +165,33 @@ class Settings:
         except ValueError:
             tool_rounds = 2
 
+        tweet_card_raw = _clean_env("TWEET_CARD_IMAGE", "true").lower()
+        tweet_card_image = tweet_card_raw not in ("0", "false", "no", "off")
+
+        trigger_boot_raw = _clean_env("TRIGGER_ON_BOOT", "false").lower()
+        trigger_on_boot = trigger_boot_raw in ("1", "true", "yes", "on")
+
+        api_keys = _parse_api_keys(
+            _clean_env("GEMINI_API_KEY"),
+            _clean_env("GEMINI_API_KEY_2"),
+            _clean_env("GEMINI_FALLBACK_API_KEY"),
+        )
+
         return cls(
             telegram_bot_token=_clean_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=parsed_chat_id,
-            league_database_url=_clean_env("LEAGUE_DATABASE_URL"),
-            state_database_url=_clean_env("STATE_DATABASE_URL"),
-            gemini_api_key=_clean_env("GEMINI_API_KEY"),
+            league_database_url=_normalize_postgres_url(_clean_env("LEAGUE_DATABASE_URL")),
+            state_database_url=_normalize_postgres_url(_clean_env("STATE_DATABASE_URL")),
+            gemini_api_key=api_keys[0] if api_keys else "",
+            gemini_api_keys=api_keys,
             gemini_primary_model=_clean_env("GEMINI_PRIMARY_MODEL", "gemini-4-hydrogen"),
             gemini_tool_model=tool_model,
             gemini_fallback_model=fallback_models[0] if fallback_models else "",
             gemini_fallback_models=fallback_models,
             gemini_tool_rounds=tool_rounds,
             gemini_max_tool_calls=5,
+            tweet_card_image=tweet_card_image,
+            trigger_on_boot=trigger_on_boot,
             quiet_hours=quiet_hours,
             # TODO(user): Minimum spacing between any two branches posting back-to-back.
             global_min_gap_minutes=60,
@@ -171,7 +210,7 @@ class Settings:
         missing = []
         if not self.league_database_url:
             missing.append("LEAGUE_DATABASE_URL")
-        if not self.gemini_api_key:
+        if not self.gemini_api_keys:
             missing.append("GEMINI_API_KEY")
         if require_telegram:
             if not self.telegram_bot_token:

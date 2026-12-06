@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from functools import cmp_to_key
-from typing import Any, Dict, Iterable, List, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from commentary_bot.db.league_reader import MatchRecord, PlayerRecord, TeamRecord
 
@@ -10,7 +10,7 @@ from commentary_bot.db.league_reader import MatchRecord, PlayerRecord, TeamRecor
 def compute_standings(
     teams: Iterable[TeamRecord],
     official_matches: Iterable[MatchRecord],
-    players_by_id: Dict[int, PlayerRecord] | None = None,
+    players_by_id: Optional[Dict[int, PlayerRecord]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Exact 5-tier Premier League standings calculation matching `app/services/standings.py`:
