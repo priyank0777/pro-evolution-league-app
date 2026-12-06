@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone, tzinfo
 import os
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
@@ -24,10 +24,21 @@ def _load_ist() -> tzinfo:
 
 def _clean_env(name: str, default: str = "") -> str:
     """Read env var and strip whitespace plus accidental surrounding quotes from PaaS UIs."""
-    val = (os.getenv(name) or default).strip()
+    raw = os.getenv(name)
+    val = (default if raw is None else raw).strip()
     if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
         val = val[1:-1].strip()
     return val
+
+
+def _parse_model_list(raw: str) -> Tuple[str, ...]:
+    """Parse a comma-separated list of model IDs, preserving order and stripping duplicates."""
+    seen = []
+    for item in raw.split(","):
+        cleaned = item.strip().strip("'\"")
+        if cleaned and cleaned.lower() not in ("none", "off") and cleaned not in seen:
+            seen.append(cleaned)
+    return tuple(seen)
 
 
 IST: tzinfo = _load_ist()
@@ -62,7 +73,10 @@ class Settings:
     state_database_url: str
     gemini_api_key: str
     gemini_primary_model: str
+    gemini_tool_model: str
     gemini_fallback_model: str
+    gemini_fallback_models: Tuple[str, ...]
+    gemini_tool_rounds: int
     gemini_max_tool_calls: int
     quiet_hours: QuietHoursConfig
     global_min_gap_minutes: int
@@ -112,14 +126,32 @@ class Settings:
             ),
         }
 
+        raw_tool_model = _clean_env("GEMINI_TOOL_MODEL", "gemini-3.5-flash-lite")
+        tool_model = "" if raw_tool_model.lower() in ("none", "off") else raw_tool_model
+
+        fallback_raw = _clean_env(
+            "GEMINI_FALLBACK_MODEL",
+            "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite",
+        )
+        fallback_models = _parse_model_list(fallback_raw)
+
+        rounds_raw = _clean_env("GEMINI_TOOL_ROUNDS", "2")
+        try:
+            tool_rounds = max(1, min(5, int(rounds_raw)))
+        except ValueError:
+            tool_rounds = 2
+
         return cls(
             telegram_bot_token=_clean_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=parsed_chat_id,
             league_database_url=_clean_env("LEAGUE_DATABASE_URL"),
             state_database_url=_clean_env("STATE_DATABASE_URL"),
             gemini_api_key=_clean_env("GEMINI_API_KEY"),
-            gemini_primary_model=_clean_env("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash"),
-            gemini_fallback_model=_clean_env("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
+            gemini_primary_model=_clean_env("GEMINI_PRIMARY_MODEL", "gemini-4-hydrogen"),
+            gemini_tool_model=tool_model,
+            gemini_fallback_model=fallback_models[0] if fallback_models else "",
+            gemini_fallback_models=fallback_models,
+            gemini_tool_rounds=tool_rounds,
             gemini_max_tool_calls=5,
             quiet_hours=quiet_hours,
             # TODO(user): Minimum spacing between any two branches posting back-to-back.

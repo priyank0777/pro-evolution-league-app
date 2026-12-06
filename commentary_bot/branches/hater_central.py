@@ -94,23 +94,45 @@ def _parse_llm_json(raw: str, default_format: str) -> BranchResult:
 
 
 def _ensure_tweet_frame(text: str, handle_header: str = "Hater Central (@HaterCentral_)") -> str:
-    """Guarantee the tweet header, blank-line spacing, and engagement footer."""
-    lines = [ln.rstrip() for ln in text.strip().splitlines() if ln.strip()]
-    if not lines:
+    """Guarantee the tweet header, blank-line spacing, and engagement footer while preserving body breaks."""
+    raw_lines = [ln.rstrip() for ln in text.strip().splitlines()]
+    if not any(ln.strip() for ln in raw_lines):
         raise RuntimeError("Generated Hater Central post text is empty.")
 
-    if "@HaterCentral_" not in lines[0]:
-        lines.insert(0, handle_header)
+    # Trim leading/trailing blank lines
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
 
-    if "💬" not in lines[-1] or "❤️" not in lines[-1]:
+    if "@HaterCentral_" not in raw_lines[0]:
+        raw_lines.insert(0, handle_header)
+
+    if "💬" not in raw_lines[-1] or "❤️" not in raw_lines[-1]:
         replies = random.randint(18, 75)
         retweets = random.randint(replies * 2, replies * 3)
         likes = random.randint(retweets * 5, retweets * 9)
-        lines.append(f"💬 {replies} 🔁 {retweets} ❤️ {likes}")
+        raw_lines.append(f"💬 {replies} 🔁 {retweets} ❤️ {likes}")
 
-    header = lines[0]
-    footer = lines[-1]
-    body = "\n".join(lines[1:-1])
+    header = raw_lines[0].strip()
+    footer = raw_lines[-1].strip()
+
+    # Collapse runs of multiple blank lines inside body to at most one blank line
+    body_lines: List[str] = []
+    prev_blank = True
+    for ln in raw_lines[1:-1]:
+        stripped = ln.strip()
+        if not stripped:
+            if not prev_blank:
+                body_lines.append("")
+                prev_blank = True
+        else:
+            body_lines.append(stripped)
+            prev_blank = False
+    while body_lines and not body_lines[-1]:
+        body_lines.pop()
+
+    body = "\n".join(body_lines)
     return f"{header}\n\n{body}\n\n{footer}" if body else f"{header}\n\n{footer}"
 
 

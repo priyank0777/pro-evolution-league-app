@@ -53,6 +53,9 @@ async def _async_main() -> None:
         primary_model=settings.gemini_primary_model,
         fallback_model=settings.gemini_fallback_model,
         max_tool_calls=settings.gemini_max_tool_calls,
+        tool_model=settings.gemini_tool_model,
+        fallback_models=settings.gemini_fallback_models,
+        tool_rounds=settings.gemini_tool_rounds,
     )
     telegram_sender = TelegramSender(
         bot_token=settings.telegram_bot_token,

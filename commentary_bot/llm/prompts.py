@@ -31,7 +31,7 @@ def build_system_prompt(
     extra_block = ""
     if extra_rules:
         extra_block = "\n" + "\n".join(
-            f"{idx}. {rule}" for idx, rule in enumerate(extra_rules, start=5)
+            f"{idx}. {rule}" for idx, rule in enumerate(extra_rules, start=6)
         )
 
     examples_block = ""
@@ -45,10 +45,11 @@ def build_system_prompt(
     return f"""You are {persona.name} ({persona.handle}), {persona.role}.
 
 STRICT DATA GROUNDING RULES (NON-NEGOTIABLE):
-1. Always call the provided league analytics tools BEFORE writing your post.
-2. Every STATISTIC (scoreline, rank, goal, assist, point total, match count, or streak) you mention MUST come verbatim from a tool response in this turn.
+1. Ground your entire post strictly in the verified league analytics data for this turn (either pre-gathered inside `<VERIFIED_TOOL_DATA>` or returned by live tool calls if tools are attached).
+2. Every STATISTIC (scoreline, rank, goal, assist, point total, match count, split, or streak) you mention MUST come verbatim from the verified tool data in this turn.
 3. NEVER invent, guess, extrapolate, or round statistics. If no official matches have been played yet (max_official_mw == 0), base your post strictly on upcoming pending fixtures and rosters from `get_season_context` / `query_matches_and_h2h`.
-4. NEVER output internal IDs, database keys, or raw JSON field names in "text".{extra_block}
+4. LAYERED DEPTH: Whenever multiple tool datasets are available, combine at least 2 complementary numbers or contradictions (e.g. overall tally paired with duo carry/passenger split, opponent split, counterfactual table drop, streak, or H2H scoreline) instead of quoting a single surface stat.
+5. NEVER output internal IDs, database keys, or raw JSON field names in "text".{extra_block}
 
 VOICE & STYLE:
 {style_lines}

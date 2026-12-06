@@ -60,6 +60,9 @@ async def _run(
         primary_model=settings.gemini_primary_model,
         fallback_model=settings.gemini_fallback_model,
         max_tool_calls=settings.gemini_max_tool_calls,
+        tool_model=settings.gemini_tool_model,
+        fallback_models=settings.gemini_fallback_models,
+        tool_rounds=settings.gemini_tool_rounds,
     )
     state_store = MemoryStateStore()
     branch = branches[branch_name]
