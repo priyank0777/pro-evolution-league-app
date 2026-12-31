@@ -1093,13 +1093,19 @@ const app = {
         const isAway = this.user && this.user.team_id === m.away_team_id;
         const hasScore = m.home_score !== null && m.away_score !== null;
 
+        const dlMs = m.deadline ? new Date(m.deadline).getTime() : null;
+        const bufferEndMs = dlMs !== null ? dlMs + (3 * 24 * 60 * 60 * 1000) : null;
+        const nowMs = Date.now();
+        const inEditWindow = bufferEndMs === null || nowMs <= bufferEndMs;
+        const inBufferPhase = dlMs !== null && nowMs > dlMs && inEditWindow;
+
         let actionHtml = '';
         if (showActionButtons && this.user) {
-            if (isHome && (m.status === 'pending' || m.status === 'submitted')) {
+            if (isHome && inEditWindow && ['pending', 'submitted', 'accepted', 'disputed'].includes(m.status)) {
                 actionHtml = `
                     <button onclick='app.openScoreModal(${JSON.stringify(m)}, "home_submit")'
                         class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-emerald-500/20">
-                        ${m.status === 'submitted' ? 'Update Submitted Score' : 'Submit Score & Stats'}
+                        ${m.status === 'pending' ? 'Submit Score & Stats' : 'Update / Edit Score'}
                     </button>
                 `;
             } else if (isAway && m.status === 'submitted') {
@@ -1127,6 +1133,7 @@ const app = {
                     </div>
                     <div class="text-xs text-slate-400">
                         Deadline: <span class="text-slate-300 font-medium">${this.formatDate(m.deadline)}</span>
+                        ${inBufferPhase ? `<span class="ml-1.5 text-[11px] text-amber-300 font-semibold">(Buffer until ${this.formatDate(new Date(bufferEndMs).toISOString())})</span>` : ''}
                     </div>
                 </div>
 

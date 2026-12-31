@@ -8,6 +8,7 @@ from app.cache import clear_all_cache, is_deadline_passed, set_next_deadline
 from app.models import Match, MatchStat, MatchStatus, Team
 
 IST = timezone(timedelta(hours=5, minutes=30))
+BUFFER_DAYS = 3
 _deadline_lock = RLock()
 
 
@@ -52,6 +53,18 @@ def compute_next_thursday_midnight(
         hour=hour, minute=minute, second=second, microsecond=0
     )
     return first_cutoff_ist.astimezone(timezone.utc)
+
+
+def is_within_match_edit_window(
+    match: Match,
+    now: Optional[datetime] = None,
+    buffer_days: int = BUFFER_DAYS,
+) -> bool:
+    """Return True if `now` is on or before `match.deadline + buffer_days` (or no deadline is set)."""
+    if match.deadline is None:
+        return True
+    current = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    return current <= _ensure_utc(match.deadline) + timedelta(days=buffer_days)
 
 
 def generate_round_robin_fixtures(
@@ -376,7 +389,9 @@ def enforce_expired_match_deadlines(
     for match in pending_matches:
         deadline = _ensure_utc(match.deadline) if match.deadline is not None else None
 
-        is_expired = deadline is not None and now > deadline
+        is_expired = (
+            deadline is not None and now > deadline + timedelta(days=BUFFER_DAYS)
+        )
         if force_all_pending_in_matchweek or is_expired:
             match.home_score = 0
             match.away_score = 0
@@ -428,7 +443,7 @@ def refresh_next_deadline(db: Session) -> Optional[datetime]:
     """
     sid = get_active_season(db).id
     candidates: List[datetime] = [
-        _ensure_utc(d)
+        _ensure_utc(d) + timedelta(days=BUFFER_DAYS)
         for (d,) in db.query(Match.deadline)
         .filter(
             Match.season_id == sid,

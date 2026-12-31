@@ -29,7 +29,11 @@ from app.services.bot_webhook import (
     emit_match_submitted,
     emit_matchweek_complete_if_done,
 )
-from app.services.scheduler import enforce_expired_match_deadlines_if_needed
+from app.services.scheduler import (
+    BUFFER_DAYS,
+    enforce_expired_match_deadlines_if_needed,
+    is_within_match_edit_window,
+)
 
 router = APIRouter(prefix="/api/matches", tags=["Matches"])
 
@@ -98,22 +102,40 @@ def get_my_current_matches(
 
     sys_settings = get_system_settings_model(db)
     current_mw = sys_settings.current_matchweek
+    now = datetime.now(timezone.utc)
+    prev_mw = current_mw - 1
+
+    candidate_filters = [
+        Match.matchweek == current_mw,
+        Match.status.in_([MatchStatus.SUBMITTED, MatchStatus.DISPUTED]),
+    ]
+    if prev_mw >= 1:
+        candidate_filters.append(Match.matchweek == prev_mw)
 
     matches = (
         db.query(Match)
         .filter(
             Match.season_id == active_season.id,
             or_(Match.home_team_id == team.id, Match.away_team_id == team.id),
-            or_(
-                Match.matchweek == current_mw,
-                Match.status.in_([MatchStatus.SUBMITTED, MatchStatus.DISPUTED]),
-            ),
+            or_(*candidate_filters),
         )
         .order_by(Match.matchweek.asc(), Match.id.asc())
         .all()
     )
 
-    result = [serialize_match(db, m) for m in matches]
+    visible_matches = [
+        m
+        for m in matches
+        if m.matchweek == current_mw
+        or m.status in (MatchStatus.SUBMITTED, MatchStatus.DISPUTED)
+        or (
+            m.matchweek == prev_mw
+            and m.status != MatchStatus.AUTO_DRAWN
+            and is_within_match_edit_window(m, now=now)
+        )
+    ]
+
+    result = [serialize_match(db, m) for m in visible_matches]
     set_cached(cache_key, result, ver)
     return result
 
@@ -157,10 +179,21 @@ def submit_match_score(
             detail="Only members of the Home team can submit the match score.",
         )
 
-    if match.status not in (MatchStatus.PENDING, MatchStatus.SUBMITTED):
+    if match.status not in (
+        MatchStatus.PENDING,
+        MatchStatus.SUBMITTED,
+        MatchStatus.ACCEPTED,
+        MatchStatus.DISPUTED,
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot submit score for a match in '{match.status.value}' status.",
+        )
+
+    if not is_within_match_edit_window(match):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The {BUFFER_DAYS}-day buffer window for submitting or editing this matchweek's scores has closed.",
         )
 
     valid_player_ids = {
@@ -177,11 +210,16 @@ def submit_match_score(
                 detail=f"User ID {st.user_id} is not a participant in this match.",
             )
 
-    was_already_submitted = match.status == MatchStatus.SUBMITTED
+    was_already_submitted = match.status in (
+        MatchStatus.SUBMITTED,
+        MatchStatus.ACCEPTED,
+        MatchStatus.DISPUTED,
+    )
     match.home_score = payload.home_score
     match.away_score = payload.away_score
     match.status = MatchStatus.SUBMITTED
     match.submitted_at = datetime.now(timezone.utc)
+    match.verified_at = None
 
     # Replace any previous temporary stats for this match
     db.query(MatchStat).filter(MatchStat.match_id == match.id).delete()
@@ -203,7 +241,7 @@ def submit_match_score(
 
     db.commit()
     db.refresh(match)
-    invalidate_prefix("matches:", "my_current:")
+    invalidate_prefix("matches:", "my_current:", "standings:", "leaderboard:")
     match_out = serialize_match(db, match)
     emit_match_submitted(db, match_out, is_update=was_already_submitted)
     return match_out
