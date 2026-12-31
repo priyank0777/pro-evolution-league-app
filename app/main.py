@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.database import Base, SessionLocal, engine
+from app.migrations import migrate_season_schema
 from app.routers import admin, auth, matches, preferences, standings, teams
 from app.seed import seed_initial_data
 from app.services.scheduler import enforce_expired_match_deadlines
@@ -16,8 +17,9 @@ STATIC_DIR = BASE_DIR / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize database schema, seed Admin + SystemSettings, and enforce expired match deadlines on startup."""
+    """Initialize database schema, run migrations, seed Admin + SystemSettings, and enforce expired match deadlines."""
     Base.metadata.create_all(bind=engine)
+    migrate_season_schema(engine)
     db = SessionLocal()
     try:
         seed_initial_data(db)

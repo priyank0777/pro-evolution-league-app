@@ -5,12 +5,14 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.auth import (
+    get_active_season,
     get_current_user,
     get_system_settings_model,
     get_user_team,
     require_user_or_bot,
+    resolve_season_id,
 )
-from app.cache import get_cached, invalidate, invalidate_prefix, set_cached
+from app.cache import get_cached, invalidate_prefix, set_cached
 from app.database import get_db
 from app.models import Match, MatchStat, MatchStatus, Team, User
 from app.schemas import (
@@ -34,26 +36,28 @@ router = APIRouter(prefix="/api/matches", tags=["Matches"])
 
 @router.get("", response_model=List[MatchOut])
 def list_all_matches(
+    season_id: Optional[int] = Query(default=None),
     matchweek: Optional[int] = Query(default=None),
     status_filter: Optional[MatchStatus] = Query(default=None, alias="status"),
     _: Optional[User] = Depends(require_user_or_bot),
     db: Session = Depends(get_db),
 ):
     """
-    Return the season's fixtures separated or filtered by matchweek.
-    Automatically enforces Thursday 23:59:59 IST 0-0 auto-draws on expired pending matches.
+    Return the requested (or active) season's fixtures separated or filtered by matchweek.
+    Automatically enforces expired deadlines on the active season's pending matches.
     """
     enforce_expired_match_deadlines_if_needed(db)
+    sid = resolve_season_id(db, season_id)
 
     mw_key = str(matchweek) if matchweek is not None else "all"
     status_key = status_filter.value if status_filter is not None else "all"
-    cache_key = f"matches:{mw_key}:{status_key}"
+    cache_key = f"matches:{sid}:{mw_key}:{status_key}"
 
     hit, cached, ver = get_cached(cache_key)
     if hit:
         return cached
 
-    query = db.query(Match)
+    query = db.query(Match).filter(Match.season_id == sid)
     if matchweek is not None:
         query = query.filter(Match.matchweek == matchweek)
     if status_filter is not None:
@@ -61,7 +65,7 @@ def list_all_matches(
 
     matches = query.order_by(Match.matchweek.asc(), Match.id.asc()).all()
 
-    teams = db.query(Team).all()
+    teams = db.query(Team).filter(Team.season_id == sid).all()
     user_team_lookup: Dict[int, int] = {}
     for t in teams:
         user_team_lookup[t.player1_id] = t.id
@@ -78,15 +82,16 @@ def get_my_current_matches(
     db: Session = Depends(get_db),
 ):
     """
-    Return the current matchweek's fixtures involving the authenticated user's team,
-    plus any unverified (submitted/disputed) fixtures from earlier matchweeks requiring action.
+    Return the active season's current matchweek fixtures involving the authenticated
+    user's team, plus any unverified (submitted/disputed) fixtures from earlier matchweeks.
     """
     enforce_expired_match_deadlines_if_needed(db)
-    team = get_user_team(db, current_user.id)
+    active_season = get_active_season(db)
+    team = get_user_team(db, current_user.id, season_id=active_season.id)
     if not team:
         return []
 
-    cache_key = f"my_current:{team.id}"
+    cache_key = f"my_current:{active_season.id}:{team.id}"
     hit, cached, ver = get_cached(cache_key)
     if hit:
         return cached
@@ -97,6 +102,7 @@ def get_my_current_matches(
     matches = (
         db.query(Match)
         .filter(
+            Match.season_id == active_season.id,
             or_(Match.home_team_id == team.id, Match.away_team_id == team.id),
             or_(
                 Match.matchweek == current_mw,
@@ -137,7 +143,14 @@ def submit_match_score(
             status_code=status.HTTP_404_NOT_FOUND, detail="Match not found."
         )
 
-    user_team = get_user_team(db, current_user.id)
+    active_season = get_active_season(db)
+    if match.season_id != active_season.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot submit scores for an archived season match.",
+        )
+
+    user_team = get_user_team(db, current_user.id, season_id=active_season.id)
     if not user_team or user_team.id != match.home_team_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -179,6 +192,7 @@ def submit_match_score(
         st_in = submitted_stat_map.get(pid)
         db.add(
             MatchStat(
+                season_id=match.season_id,
                 match_id=match.id,
                 user_id=pid,
                 total_points=(st_in.total_points if st_in and sys_settings.track_points else 0),
@@ -213,7 +227,14 @@ def verify_match_score(
             status_code=status.HTTP_404_NOT_FOUND, detail="Match not found."
         )
 
-    user_team = get_user_team(db, current_user.id)
+    active_season = get_active_season(db)
+    if match.season_id != active_season.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot verify or dispute an archived season match.",
+        )
+
+    user_team = get_user_team(db, current_user.id, season_id=active_season.id)
     if not user_team or user_team.id != match.away_team_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -236,8 +257,7 @@ def verify_match_score(
 
     db.commit()
     db.refresh(match)
-    invalidate("standings", "leaderboard")
-    invalidate_prefix("matches:", "my_current:")
+    invalidate_prefix("standings:", "leaderboard:", "matches:", "my_current:")
     match_out = serialize_match(db, match)
     if payload.action == "accept":
         emit_match_accepted(db, match_out, is_update=False)

@@ -42,6 +42,38 @@ class UserOut(BaseModel):
     created_at: datetime
     team_id: Optional[int] = None
     team_name: Optional[str] = None
+    enrolled_in_current_season: bool = True
+    has_past_season_history: bool = False
+
+
+class SeasonOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    season_number: int
+    name: str
+    is_active: bool
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    team_count: int = 0
+    match_count: int = 0
+
+
+class StartNewSeasonIn(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=120)
+    auto_enroll_existing_players: bool = True
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_season_name(cls, value: Optional[str]) -> Optional[str]:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned if cleaned else None
+        return value
+
+
+class SeasonEnrollmentUpdateIn(BaseModel):
+    enrolled: bool
 
 
 class UserPublicOut(BaseModel):
@@ -87,6 +119,7 @@ class TeamUpdateIn(BaseModel):
 
 class TeamOut(BaseModel):
     id: int
+    season_id: int
     name: str
     leader_id: Optional[int]
     leader_name: Optional[str]
@@ -134,6 +167,7 @@ class AdminMatchOverrideIn(BaseModel):
 
 class MatchOut(BaseModel):
     id: int
+    season_id: int
     matchweek: int
     home_team_id: int
     home_team_name: str
@@ -198,6 +232,9 @@ class SystemSettingsOut(BaseModel):
     track_points: bool
     track_goals: bool
     track_assists: bool
+    current_season_id: int = 1
+    current_season_number: int = 1
+    current_season_name: str = "Season 1"
 
 
 class SystemSettingsUpdateIn(BaseModel):

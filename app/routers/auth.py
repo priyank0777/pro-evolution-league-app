@@ -3,13 +3,14 @@ from sqlalchemy.orm import Session
 
 from app.auth import (
     create_access_token,
+    get_active_season,
     get_current_user,
     get_system_settings_model,
     serialize_user,
 )
-from app.cache import invalidate, invalidate_prefix
+from app.cache import invalidate_prefix
 from app.database import get_db
-from app.models import User
+from app.models import SeasonPlayer, User
 from app.schemas import TokenResponse, UserCreate, UserLogin, UserOut, UserProfileUpdateIn
 from app.seed import hash_password, verify_password
 
@@ -50,9 +51,13 @@ def register_user(payload: UserCreate, db: Session = Depends(get_db)):
         is_admin=False,
     )
     db.add(new_user)
+    db.flush()
+
+    active_season = get_active_season(db)
+    db.add(SeasonPlayer(season_id=active_season.id, user_id=new_user.id))
     db.commit()
     db.refresh(new_user)
-    invalidate("leaderboard")
+    invalidate_prefix("leaderboard:")
 
     token = create_access_token({"sub": str(new_user.id)})
     return TokenResponse(
@@ -124,7 +129,6 @@ def update_me(
 
     db.commit()
     db.refresh(current_user)
-    invalidate("leaderboard")
-    invalidate_prefix("matches:", "my_current:")
+    invalidate_prefix("leaderboard:", "standings:", "matches:", "my_current:")
     return serialize_user(db, current_user)
 

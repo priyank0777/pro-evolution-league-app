@@ -3,7 +3,7 @@ from threading import RLock
 from typing import List, Optional
 from sqlalchemy.orm import Session
 
-from app.auth import get_system_settings_model, update_system_setting
+from app.auth import get_active_season, get_system_settings_model, update_system_setting
 from app.cache import clear_all_cache, is_deadline_passed, set_next_deadline
 from app.models import Match, MatchStat, MatchStatus, Team
 
@@ -59,25 +59,29 @@ def generate_round_robin_fixtures(
     multiplier: int = 2,
     matches_per_week: int = 1,
     start_friday_deadline: Optional[datetime] = None,
+    season_id: Optional[int] = None,
 ) -> List[Match]:
     """
-    Generate the entire season's fixtures using the Circle Method (Berger tables).
+    Generate the active (or specified) season's fixtures using the Circle Method (Berger tables).
     - multiplier = 1: single round-robin (every team plays every other team once)
     - multiplier = 2: double round-robin (home & away)
     - multiplier = k: k passes, flipping home/away on each subsequent cycle.
     - matches_per_week = m: groups m Berger rounds into each matchweek so every
-      team plays m matches per week (with the same Friday deadline).
+      team plays m matches per week (with the same deadline).
+    Only modifies matches/stats belonging to `season_id`; archived seasons are preserved.
     """
     if matches_per_week < 1:
         raise ValueError("matches_per_week must be at least 1.")
 
-    teams = db.query(Team).order_by(Team.id.asc()).all()
+    sid = season_id if season_id is not None else get_active_season(db).id
+
+    teams = db.query(Team).filter(Team.season_id == sid).order_by(Team.id.asc()).all()
     if len(teams) < 2:
         raise ValueError("At least 2 teams are required to generate tournament fixtures.")
 
-    # Clear existing matches and match stats before generating a fresh season
-    db.query(MatchStat).delete()
-    db.query(Match).delete()
+    # Clear ONLY this season's existing matches and match stats
+    db.query(MatchStat).filter(MatchStat.season_id == sid).delete()
+    db.query(Match).filter(Match.season_id == sid).delete()
     db.flush()
 
     team_ids: List[Optional[int]] = [t.id for t in teams]
@@ -124,6 +128,7 @@ def generate_round_robin_fixtures(
                 actual_home = away_id if flip_home_away else home_id
                 actual_away = home_id if flip_home_away else away_id
                 match = Match(
+                    season_id=sid,
                     matchweek=current_mw,
                     home_team_id=actual_home,
                     away_team_id=actual_away,
@@ -159,8 +164,10 @@ def reschedule_remaining_fixtures(
     if matches_per_week < 1:
         raise ValueError("matches_per_week must be at least 1.")
 
+    sid = get_active_season(db).id
     all_matches = (
         db.query(Match)
+        .filter(Match.season_id == sid)
         .order_by(Match.matchweek.asc(), Match.id.asc())
         .all()
     )
@@ -258,10 +265,11 @@ def apply_cutoff_to_upcoming_matchweeks(
     future matchweeks (>= current_matchweek) to the specified IST weekday and time.
     Past matchweeks (< current_matchweek) are untouched.
     """
+    sid = get_active_season(db).id
     hour, minute, second = parse_ist_time(cutoff_time_ist)
     matches = (
         db.query(Match)
-        .filter(Match.matchweek >= current_matchweek)
+        .filter(Match.season_id == sid, Match.matchweek >= current_matchweek)
         .order_by(Match.matchweek.asc(), Match.id.asc())
         .all()
     )
@@ -301,11 +309,16 @@ def _advance_matchweek_if_expired(db: Session, now: datetime) -> bool:
     if not sys_settings.season_live:
         return False
 
+    sid = sys_settings.current_season_id
     current_mw = sys_settings.current_matchweek
     advanced = False
 
     while True:
-        mw_matches = db.query(Match).filter(Match.matchweek == current_mw).all()
+        mw_matches = (
+            db.query(Match)
+            .filter(Match.season_id == sid, Match.matchweek == current_mw)
+            .all()
+        )
         if not mw_matches:
             break
         all_expired = all(
@@ -316,7 +329,9 @@ def _advance_matchweek_if_expired(db: Session, now: datetime) -> bool:
             break
 
         has_next_mw = (
-            db.query(Match.id).filter(Match.matchweek == current_mw + 1).first()
+            db.query(Match.id)
+            .filter(Match.season_id == sid, Match.matchweek == current_mw + 1)
+            .first()
             is not None
         )
         if not has_next_mw:
@@ -345,8 +360,11 @@ def enforce_expired_match_deadlines(
     # Clear in-memory settings/match caches first so if the 24/7 bot already
     # enforced this cutoff via NeonDB fallback, Render reads fresh DB state.
     clear_all_cache()
+    sid = get_active_season(db).id
     now = datetime.now(timezone.utc)
-    query = db.query(Match).filter(Match.status == MatchStatus.PENDING)
+    query = db.query(Match).filter(
+        Match.season_id == sid, Match.status == MatchStatus.PENDING
+    )
 
     if up_to_matchweek is not None:
         query = query.filter(Match.matchweek <= up_to_matchweek)
@@ -408,10 +426,15 @@ def refresh_next_deadline(db: Session) -> Optional[datetime]:
     1. A PENDING match auto-draw, OR
     2. Advancing `current_matchweek` (only when `season_live` is True and `current_matchweek + 1` exists).
     """
+    sid = get_active_season(db).id
     candidates: List[datetime] = [
         _ensure_utc(d)
         for (d,) in db.query(Match.deadline)
-        .filter(Match.status == MatchStatus.PENDING, Match.deadline.isnot(None))
+        .filter(
+            Match.season_id == sid,
+            Match.status == MatchStatus.PENDING,
+            Match.deadline.isnot(None),
+        )
         .all()
     ]
 
@@ -419,14 +442,16 @@ def refresh_next_deadline(db: Session) -> Optional[datetime]:
     if sys_settings.season_live:
         current_mw = sys_settings.current_matchweek
         has_next_mw = (
-            db.query(Match.id).filter(Match.matchweek == current_mw + 1).first()
+            db.query(Match.id)
+            .filter(Match.season_id == sid, Match.matchweek == current_mw + 1)
+            .first()
             is not None
         )
         if has_next_mw:
             mw_deadlines = [
                 d
                 for (d,) in db.query(Match.deadline)
-                .filter(Match.matchweek == current_mw)
+                .filter(Match.season_id == sid, Match.matchweek == current_mw)
                 .all()
             ]
             if mw_deadlines and all(d is not None for d in mw_deadlines):
