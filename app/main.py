@@ -63,6 +63,8 @@ def health_check():
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/forgot-password", include_in_schema=False)
+@app.get("/reset-password", include_in_schema=False)
 def serve_spa():
     """Serve the Single Page Application (SPA) frontend."""
     return FileResponse(str(STATIC_DIR / "index.html"))

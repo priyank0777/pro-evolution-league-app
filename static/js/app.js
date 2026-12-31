@@ -16,12 +16,27 @@ const app = {
     allMatchesCache: [],
     selectedFixtureMw: 'all',
 
+    resetToken: null,
+
     // -----------------------------------------------------------------------
     // Initialization & API Helper
     // -----------------------------------------------------------------------
     async init() {
         const bootEl = document.getElementById('view-boot-skeleton');
         if (bootEl) bootEl.classList.remove('hidden');
+
+        window.addEventListener('popstate', () => this.handleRouteChange());
+        await this.fetchPublicSettings();
+
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+            return;
+        }
+        if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+            return;
+        }
 
         if (this.token) {
             try {
@@ -40,6 +55,27 @@ const app = {
         } else {
             await this.fetchPublicSettings();
             if (bootEl) bootEl.classList.add('hidden');
+            this.showAuthView();
+        }
+    },
+
+    async handleRouteChange() {
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+        } else if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+        } else if (this.user) {
+            this.navigate(this.currentView || 'dashboard');
+        } else if (this.token) {
+            try {
+                this.user = await this.api('/api/auth/me');
+                this.updateNavigationUI();
+                this.navigate('dashboard');
+            } catch (err) {
+                this.logout(false);
+            }
+        } else {
             this.showAuthView();
         }
     },
@@ -621,6 +657,8 @@ const app = {
         const bootEl = document.getElementById('view-boot-skeleton');
         if (bootEl) bootEl.classList.add('hidden');
         document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
 
         const activeSection = document.getElementById(`view-${view}`);
@@ -727,15 +765,185 @@ const app = {
     },
 
     // -----------------------------------------------------------------------
-    // 1. Authentication View
+    // 1. Authentication & Password Recovery Views
     // -----------------------------------------------------------------------
-    showAuthView() {
+    validatePasswordPolicy(password) {
+        if (!password || password.length < 8) {
+            return 'Password must be at least 8 characters long.';
+        }
+        if (new TextEncoder().encode(password).length > 72) {
+            return 'Password must not exceed 72 bytes.';
+        }
+        if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+            return 'Password must include at least one letter and one number.';
+        }
+        return null;
+    },
+
+    showAuthView(showResetSuccess = false) {
         const bootEl = document.getElementById('view-boot-skeleton');
         if (bootEl) bootEl.classList.add('hidden');
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
         document.getElementById('view-auth').classList.remove('hidden');
+
+        const banner = document.getElementById('login-reset-success-banner');
+        if (banner) {
+            if (showResetSuccess) {
+                banner.classList.remove('hidden');
+            } else {
+                banner.classList.add('hidden');
+            }
+        }
+
         this.updateNavigationUI();
         this.switchAuthTab('login');
+    },
+
+    goToLogin(showResetSuccess = false) {
+        if (window.location.pathname !== '/') {
+            window.history.pushState({}, '', '/');
+        }
+        this.showAuthView(showResetSuccess);
+    },
+
+    openForgotPasswordPage() {
+        this.showForgotPasswordView(true);
+    },
+
+    showForgotPasswordView(pushHistory = true) {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
+        if (pushHistory && window.location.pathname !== '/forgot-password') {
+            window.history.pushState({}, '', '/forgot-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+    },
+
+    async showResetPasswordView(pushHistory = true) {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
+        const params = new URLSearchParams(window.location.search);
+        const token = (params.get('token') || '').trim();
+        this.resetToken = token;
+
+        if (!token) {
+            this.showForgotPasswordView(false);
+            return;
+        }
+
+        if (pushHistory && window.location.pathname !== '/reset-password') {
+            window.history.pushState({}, '', '/reset-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+
+        const loadingBox = document.getElementById('reset-loading-box');
+        const invalidBox = document.getElementById('reset-invalid-box');
+        const invalidMsg = document.getElementById('reset-invalid-message');
+        const form = document.getElementById('form-reset-password');
+        const formErr = document.getElementById('reset-form-error');
+
+        loadingBox.classList.remove('hidden');
+        invalidBox.classList.add('hidden');
+        form.classList.add('hidden');
+        formErr.classList.add('hidden');
+        form.reset();
+        this.togglePasswordVisibility('reset-new-password', document.getElementById('toggle-reset-new-password'), true);
+        this.togglePasswordVisibility('reset-confirm-password', document.getElementById('toggle-reset-confirm-password'), true);
+
+        try {
+            await this.api(`/api/auth/reset-password/validate?token=${encodeURIComponent(token)}`);
+            loadingBox.classList.add('hidden');
+            form.classList.remove('hidden');
+        } catch (err) {
+            loadingBox.classList.add('hidden');
+            invalidMsg.textContent = err.message || 'This password reset link is invalid, expired, or has already been used.';
+            invalidBox.classList.remove('hidden');
+        }
+    },
+
+    togglePasswordVisibility(inputId, btnEl, forceHide = false) {
+        const input = document.getElementById(inputId);
+        if (!input || !btnEl) return;
+
+        const show = forceHide ? false : input.type === 'password';
+        input.type = show ? 'text' : 'password';
+
+        const openIcon = btnEl.querySelector('[data-eye-open]');
+        const closedIcon = btnEl.querySelector('[data-eye-closed]');
+        if (openIcon) openIcon.classList.toggle('hidden', show);
+        if (closedIcon) closedIcon.classList.toggle('hidden', !show);
+
+        const label = show ? 'Hide password' : 'Show password';
+        btnEl.setAttribute('aria-label', label);
+        btnEl.setAttribute('aria-pressed', show ? 'true' : 'false');
+        btnEl.setAttribute('title', label);
+    },
+
+    async handleResetPassword(e) {
+        e.preventDefault();
+        const newPassword = document.getElementById('reset-new-password').value;
+        const confirmPassword = document.getElementById('reset-confirm-password').value;
+        const errorEl = document.getElementById('reset-form-error');
+        const submitBtn = document.getElementById('reset-submit-btn');
+
+        errorEl.classList.add('hidden');
+
+        const policyError = this.validatePasswordPolicy(newPassword);
+        if (policyError) {
+            errorEl.textContent = policyError;
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        if (newPassword !== confirmPassword) {
+            errorEl.textContent = 'New password and confirm password do not match.';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        const origText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-60', 'cursor-wait');
+        submitBtn.textContent = 'Updating Password...';
+
+        try {
+            const res = await this.api('/api/auth/reset-password', {
+                method: 'POST',
+                body: JSON.stringify({
+                    token: this.resetToken,
+                    new_password: newPassword,
+                    confirm_password: confirmPassword,
+                }),
+            });
+            // Clear any existing session so the user signs in fresh with the new password
+            this.token = null;
+            this.user = null;
+            this.resetToken = null;
+            localStorage.removeItem('ef_jwt_token');
+
+            this.toast(res.detail || 'Password reset successful!', 'success');
+            this.goToLogin(true);
+        } catch (err) {
+            errorEl.textContent = err.message || 'Unable to reset password.';
+            errorEl.classList.remove('hidden');
+            this.toast(err.message, 'error');
+        } finally {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-wait');
+            submitBtn.textContent = origText;
+        }
     },
 
     switchAuthTab(mode) {
@@ -804,7 +1012,7 @@ const app = {
             this.token = res.access_token;
             localStorage.setItem('ef_jwt_token', this.token);
             this.user = res.user;
-            this.toast('Account registered! Welcome to the 2v2 eFootball League.', 'success');
+            this.toast('Account registered! Welcome to the league.', 'success');
             this.updateNavigationUI();
             this.navigate('dashboard');
         } catch (err) {
@@ -2068,16 +2276,19 @@ const app = {
 
             let actionCell = '<span class="text-xs text-slate-600">Protected</span>';
             if (!u.is_admin) {
-                if (u.has_past_season_history) {
-                    actionCell = '<span title="Player has past season history; exclude from current season instead." class="text-xs text-slate-500 cursor-help">Archived History</span>';
-                } else {
-                    actionCell = `
+                const recoveryBtn = `
+                    <button onclick="app.adminGenerateRecoveryLink(${u.id}, '${this.escapeHtml(u.efootball_username)}')"
+                        class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition">
+                        Recovery Link
+                    </button>`;
+                const deleteOrHistory = u.has_past_season_history
+                    ? '<span title="Player has past season history; exclude from current season instead." class="text-xs text-slate-500 cursor-help">Archived History</span>'
+                    : `
                         <button onclick="app.adminDeleteUser(${u.id}, '${this.escapeHtml(u.name)}')"
-                            class="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
+                            class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
                             Delete
-                        </button>
-                    `;
-                }
+                        </button>`;
+                actionCell = `<div class="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">${recoveryBtn}${deleteOrHistory}</div>`;
             }
 
             return `
@@ -2109,6 +2320,34 @@ const app = {
                 'info'
             );
             await this.loadAdminDashboard();
+        } catch (err) {
+            this.toast(err.message, 'error');
+        }
+    },
+
+    async adminGenerateRecoveryLink(userId, username) {
+        try {
+            const res = await this.api(`/api/admin/users/${userId}/recovery-link`, { method: 'POST' });
+            const banner = document.getElementById('admin-recovery-link-banner');
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <p class="text-xs font-bold text-emerald-300">${this.escapeHtml(res.detail)}</p>
+                        <button onclick="document.getElementById('admin-recovery-link-banner').classList.add('hidden')"
+                            class="text-xs text-slate-400 hover:text-white">&times; Dismiss</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input id="admin-recovery-url-input" type="text" readonly value="${this.escapeHtml(res.recovery_url)}"
+                            class="flex-1 min-w-[220px] rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono-num text-emerald-300" />
+                        <button onclick="navigator.clipboard?.writeText(document.getElementById('admin-recovery-url-input').value); app.toast('Recovery link copied to clipboard.', 'info')"
+                            class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition">
+                            Copy Link
+                        </button>
+                    </div>
+                `;
+            }
+            this.toast(`One-time recovery link ready for @${username}.`, 'success');
         } catch (err) {
             this.toast(err.message, 'error');
         }

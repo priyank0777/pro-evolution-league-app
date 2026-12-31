@@ -6,6 +6,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.models import MatchStatus
 
 
+def validate_password_strength(password: str) -> str:
+    """Enforce password complexity policy and bcrypt 72-byte safety limit."""
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must not exceed 72 bytes.")
+    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+        raise ValueError("Password must include at least one letter and one number.")
+    return password
+
+
 # ---------------------------------------------------------------------------
 # Auth & User Schemas
 # ---------------------------------------------------------------------------
@@ -30,6 +41,24 @@ class UserProfileUpdateIn(BaseModel):
         if isinstance(value, str):
             return value.strip()
         return value
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(..., min_length=16, max_length=512)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("token", mode="before")
+    @classmethod
+    def strip_token(cls, value: str) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_policy(cls, value: str) -> str:
+        return validate_password_strength(value)
 
 
 class UserOut(BaseModel):
