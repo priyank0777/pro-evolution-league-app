@@ -366,15 +366,16 @@ class _FakeTelegramSender:
 class _FakeTranscriber:
     def __init__(self) -> None:
         self.calls = 0
-
-    async def transcribe_and_translate(self, audio_bytes: bytes, mime_type: str) -> TranscriptionResult:
-        self.calls += 1
-        return TranscriptionResult(
+        self.result = TranscriptionResult(
             transcript_original="Bhai match mast tha.",
             transcript_english="Bro, the match was awesome.",
             transcription_model="gemini-transcribe-1 (key #1)",
             translation_model="gemini-3.5-flash-lite (key #1)",
         )
+
+    async def transcribe_and_translate(self, audio_bytes: bytes, mime_type: str) -> TranscriptionResult:
+        self.calls += 1
+        return self.result
 
 
 class TestInterviewListener(unittest.IsolatedAsyncioTestCase):
@@ -477,18 +478,59 @@ class TestInterviewListener(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved.transcript_original, "Bhai match mast tha.")
         self.assertEqual(saved.transcript_english, "Bro, the match was awesome.")
 
-        # Duplicate voice reply from the same user must be ignored
-        res_dup = await self.listener.handle_message(
+        # Re-delivered identical voice reply (e.g. after restart) must be ignored
+        res_redeliv = await self.listener.handle_message(
+            {
+                "message_id": 9012,
+                "chat": {"id": -100123456},
+                "from": {"id": 1361847858, "username": "Chitin1627"},
+                "reply_to_message": {"message_id": 9001},
+                "voice": {"file_id": "f_real", "mime_type": "audio/ogg", "duration": 12},
+            }
+        )
+        self.assertIsNone(res_redeliv)
+        self.assertEqual(self.transcriber.calls, 1)
+
+        # Newer voice reply from the same user (e.g. after deleting the first) overwrites with latest
+        self.transcriber.result = TranscriptionResult(
+            transcript_original="Naya voice note, bhai.",
+            transcript_english="New voice note, bro.",
+            transcription_model="gemini-transcribe-1 (key #1)",
+            translation_model="gemini-3.5-flash-lite (key #1)",
+        )
+        res_newer = await self.listener.handle_message(
             {
                 "message_id": 9013,
                 "chat": {"id": -100123456},
                 "from": {"id": 1361847858, "username": "Chitin1627"},
                 "reply_to_message": {"message_id": 9001},
-                "voice": {"file_id": "f_dup", "mime_type": "audio/ogg", "duration": 4},
+                "voice": {"file_id": "f_newer", "mime_type": "audio/ogg", "duration": 9},
             }
         )
-        self.assertIsNone(res_dup)
-        self.assertEqual(self.transcriber.calls, 1)
+        self.assertEqual(res_newer, 1)
+        self.assertEqual(self.transcriber.calls, 2)
+        self.assertEqual(self.sender.reactions, [(9012, "🎙️"), (9013, "🎙️")])
+
+        saved_latest = await self.store.get_interview_by_message_id(9001)
+        self.assertIsNotNone(saved_latest)
+        assert saved_latest is not None
+        self.assertEqual(saved_latest.reply_message_id, 9013)
+        self.assertEqual(saved_latest.audio_file_id, "f_newer")
+        self.assertEqual(saved_latest.transcript_original, "Naya voice note, bhai.")
+        self.assertEqual(saved_latest.transcript_english, "New voice note, bro.")
+
+        # Older message_id arriving after a newer one must be ignored
+        res_older = await self.listener.handle_message(
+            {
+                "message_id": 9011,
+                "chat": {"id": -100123456},
+                "from": {"id": 1361847858, "username": "Chitin1627"},
+                "reply_to_message": {"message_id": 9001},
+                "voice": {"file_id": "f_older", "mime_type": "audio/ogg", "duration": 4},
+            }
+        )
+        self.assertIsNone(res_older)
+        self.assertEqual(self.transcriber.calls, 2)
 
     async def test_expired_reply_window_ignored(self) -> None:
         await self.store.save_interview_questions(

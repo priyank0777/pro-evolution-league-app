@@ -75,7 +75,7 @@ class InterviewListener:
         if interview is None:
             return None
 
-        if interview.status != "awaiting_reply":
+        if interview.status not in ("awaiting_reply", "answered"):
             return None
 
         sender = msg.get("from") or {}
@@ -108,6 +108,12 @@ class InterviewListener:
 
         file_id, mime_type, duration_sec = audio_meta
         msg_id = int(msg["message_id"])
+        if (
+            interview.status == "answered"
+            and interview.reply_message_id is not None
+            and msg_id <= int(interview.reply_message_id)
+        ):
+            return None
 
         logger.info(
             "Detected authorized voice note on interview %s (match=%s, q=%s) from user %s (%ds, %s).",
@@ -137,7 +143,11 @@ class InterviewListener:
             translation_model=tr_result.translation_model,
         )
         if not updated:
-            logger.info("Interview %s was already answered concurrently; skipping.", interview.id)
+            logger.info(
+                "Interview %s already has a newer or identical reply; skipping message %s.",
+                interview.id,
+                msg_id,
+            )
             return None
 
         logger.info(
@@ -178,7 +188,7 @@ class InterviewListener:
             logger.exception("Failed to check webhook status before starting InterviewListener.")
 
         # Start at offset=0 so replies sent during a brief FadeHost restart are still delivered.
-        # Atomic `status = 'awaiting_reply'` updates keep re-seen messages completely idempotent.
+        # Atomic `reply_message_id` comparison keeps re-seen messages completely idempotent.
         offset = 0
         backoff_steps = (3.0, 10.0, 30.0)
         error_streak = 0

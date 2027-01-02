@@ -304,7 +304,7 @@ class StateStore(Protocol):
         transcription_model: str,
         translation_model: str,
     ) -> bool:
-        """Atomically transition an `awaiting_reply` interview row to `answered`."""
+        """Atomically record or update an interview answer when the reply is newer than any stored reply."""
         ...
 
     async def get_recent_answered_interviews(
@@ -525,7 +525,16 @@ class MemoryStateStore:
         translation_model: str,
     ) -> bool:
         for idx, rec in enumerate(self._interviews):
-            if rec.id == int(interview_id) and rec.status == "awaiting_reply":
+            if rec.id != int(interview_id):
+                continue
+            can_update = rec.status == "awaiting_reply" or (
+                rec.status == "answered"
+                and (
+                    rec.reply_message_id is None
+                    or int(reply_message_id) > int(rec.reply_message_id)
+                )
+            )
+            if can_update:
                 self._interviews[idx] = replace(
                     rec,
                     status="answered",
@@ -1152,7 +1161,14 @@ class PostgresStateStore:
                         transcription_model = %s,
                         translation_model = %s,
                         answered_at = NOW()
-                    WHERE id = %s AND status = 'awaiting_reply'
+                    WHERE id = %s
+                      AND (
+                          status = 'awaiting_reply'
+                          OR (
+                              status = 'answered'
+                              AND (reply_message_id IS NULL OR reply_message_id < %s)
+                          )
+                      )
                     RETURNING id
                     """,
                     (
@@ -1167,6 +1183,7 @@ class PostgresStateStore:
                         transcription_model,
                         translation_model,
                         int(interview_id),
+                        int(reply_message_id),
                     ),
                 )
                 row = await cur.fetchone()
