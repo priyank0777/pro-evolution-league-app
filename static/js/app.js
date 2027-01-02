@@ -1097,7 +1097,7 @@ const app = {
         const bufferEndMs = dlMs !== null ? dlMs + (3 * 24 * 60 * 60 * 1000) : null;
         const nowMs = Date.now();
         const inEditWindow = bufferEndMs === null || nowMs <= bufferEndMs;
-        const inBufferPhase = dlMs !== null && nowMs > dlMs && inEditWindow;
+        const effectiveDeadlineIso = bufferEndMs !== null ? new Date(bufferEndMs).toISOString() : m.deadline;
 
         let actionHtml = '';
         if (showActionButtons && this.user) {
@@ -1132,8 +1132,7 @@ const app = {
                         ${this.statusBadge(m.status)}
                     </div>
                     <div class="text-xs text-slate-400">
-                        Deadline: <span class="text-slate-300 font-medium">${this.formatDate(m.deadline)}</span>
-                        ${inBufferPhase ? `<span class="ml-1.5 text-[11px] text-amber-300 font-semibold">(Buffer until ${this.formatDate(new Date(bufferEndMs).toISOString())})</span>` : ''}
+                        Deadline: <span class="text-slate-300 font-medium">${this.formatDate(effectiveDeadlineIso)}</span>
                     </div>
                 </div>
 

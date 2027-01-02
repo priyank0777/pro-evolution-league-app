@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,11 +34,11 @@ def parse_utc_iso(iso_str: Optional[str]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
-def format_ist_deadline(iso_str: Optional[str]) -> str:
+def format_ist_deadline(iso_str: Optional[str], buffer_days: int = 3) -> str:
     dt = parse_utc_iso(iso_str)
     if dt is None:
         return "TBD"
-    ist_dt = dt.astimezone(IST)
+    ist_dt = (dt + timedelta(days=buffer_days)).astimezone(IST)
     return ist_dt.strftime("%a, %d %b • %I:%M %p IST")
 
 

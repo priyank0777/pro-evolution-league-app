@@ -225,11 +225,11 @@ def _parse_utc_iso(iso_str: Optional[str]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
-def _format_ist_deadline(iso_str: Optional[str]) -> str:
+def _format_ist_deadline(iso_str: Optional[str], buffer_days: int = 3) -> str:
     dt = _parse_utc_iso(iso_str)
     if dt is None:
         return "TBD"
-    return dt.astimezone(IST).strftime("%a, %d %b • %I:%M %p IST")
+    return (dt + timedelta(days=buffer_days)).astimezone(IST).strftime("%a, %d %b • %I:%M %p IST")
 
 
 def _mention_player(
