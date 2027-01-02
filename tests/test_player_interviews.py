@@ -718,11 +718,64 @@ class TestHaterCentralInterviewIntegration(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(unused_after, [])
 
+        # Still blocked after 2 audio posts, becomes reusable after 3 audio posts
+        from commentary_bot.db.state_store import PostRecord
+
+        base_ts = datetime.now(timezone.utc) + timedelta(seconds=10)
+        for i in range(1, 3):
+            await store.record_post(
+                PostRecord(
+                    branch="pundits",
+                    focal_targets=("team:Alpha FC",),
+                    angle="win_streak",
+                    message_text=f"Episode {i}",
+                    season_key="sk1",
+                    posted_at=base_ts + timedelta(seconds=i),
+                )
+            )
+        self.assertEqual(
+            await store.get_recent_answered_interviews(season_id=1, limit=5, unused_by_pundits_only=True),
+            [],
+        )
+        await store.record_post(
+            PostRecord(
+                branch="pundits",
+                focal_targets=("team:Alpha FC",),
+                angle="win_streak",
+                message_text="Episode 3",
+                season_key="sk1",
+                posted_at=base_ts + timedelta(seconds=3),
+            )
+        )
+        reusable = await store.get_recent_answered_interviews(
+            season_id=1, limit=5, unused_by_pundits_only=True
+        )
+        self.assertEqual(len(reusable), 1)
+        self.assertEqual(reusable[0].id, iv_id)
+
         turns, meta = _extract_debate_payload(
             '{"headline":"Long Ball Master","subtitle":"Priyank fires back","turns":[{"speaker":"Kate","text":"Welcome back.","pause_after_ms":280,"interrupt":false}],"used_interview_ids":[4, "bad", 4]}'
         )
         self.assertEqual(len(turns), 1)
         self.assertEqual(meta["used_interview_ids"], (4,))
+
+    def test_pundits_picks_two_distinct_categories(self) -> None:
+        from commentary_bot.features.pundits.feature import _pick_two_category_leads
+        from commentary_bot.tools.anomaly_tools import (
+            BUCKET_MATCH_DRAMA,
+            BUCKET_PLAYER_SPLITS,
+            BUCKET_TEAM_TRENDS,
+        )
+
+        leads = [
+            {"type": "blowout_loss", "bucket": BUCKET_MATCH_DRAMA, "severity": 85.0, "target_id": "match:A vs B"},
+            {"type": "win_streak", "bucket": BUCKET_TEAM_TRENDS, "severity": 80.0, "target_id": "team:A"},
+            {"type": "duo_passenger", "bucket": BUCKET_PLAYER_SPLITS, "severity": 90.0, "target_id": "player:P1"},
+        ]
+        picked = _pick_two_category_leads(leads, k=2)
+        self.assertEqual(len(picked), 2)
+        self.assertEqual(len({p["category"] for p in picked}), 2)
+        self.assertTrue({p["category"] for p in picked}.issubset({"match", "team", "players_or_rivalry"}))
 
     async def test_dev_boot_test_routes_once_to_dev_then_main(self) -> None:
         from types import SimpleNamespace

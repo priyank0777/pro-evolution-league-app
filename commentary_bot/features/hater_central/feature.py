@@ -294,6 +294,7 @@ class HaterCentralFeature(BaseFeature):
         tweet_card_override: Optional[bool] = None,
         target_filter: Optional[Sequence[str]] = None,
         forced_angle: Optional[str] = None,
+        match_id: Optional[int] = None,
     ) -> FeatureResult:
         self._active_runner = llm_runner
         pipeline = self.load_pipeline()
@@ -491,7 +492,42 @@ class HaterCentralFeature(BaseFeature):
                 else:
                     lead_pool = [*lead_pool, receipt_lead]
 
-        candidate_leads = _weighted_bucket_sample(lead_pool, category_weights=category_weights, k=3)
+        if match_id is not None:
+            m = snapshot.matches_by_id.get(int(match_id))
+            if m is None:
+                raise ValueError(f"Match {match_id} not found in loaded season snapshot.")
+            ht = snapshot.teams_by_id.get(m.home_team_id)
+            at = snapshot.teams_by_id.get(m.away_team_id)
+            ht_name = ht.name if ht else f"Team {m.home_team_id}"
+            at_name = at.name if at else f"Team {m.away_team_id}"
+            score_str = (
+                f"{m.home_score}-{m.away_score}"
+                if m.home_score is not None and m.away_score is not None
+                else m.status
+            )
+            m_stats = snapshot.stats_by_match.get(m.id, ())
+            stat_snippets = [
+                f"{snapshot.players_by_id[st.user_id].name if st.user_id in snapshot.players_by_id else st.user_id} "
+                f"({st.goals}G {st.assists}A, {st.total_points} pts)"
+                for st in m_stats
+            ]
+            candidate_leads = [
+                {
+                    "type": "blowout_loss"
+                    if m.home_score is not None and m.away_score is not None and abs(m.home_score - m.away_score) >= 3
+                    else "goal_fest",
+                    "bucket": BUCKET_MATCH_DRAMA,
+                    "polarity": "negative",
+                    "severity": 100.0,
+                    "target_id": f"match:{ht_name} vs {at_name}",
+                    "summary": (
+                        f"MW{m.matchweek} {ht_name} {score_str} {at_name} (match_id={m.id}). "
+                        + ("Player stats: " + "; ".join(stat_snippets) if stat_snippets else "")
+                    ),
+                }
+            ]
+        else:
+            candidate_leads = _weighted_bucket_sample(lead_pool, category_weights=category_weights, k=3)
 
         # Layer 1: Only pass quotes relevant to the sampled leads (unless forced_angle == 'interview_receipts')
         lead_text_low = " ".join(
@@ -510,7 +546,7 @@ class HaterCentralFeature(BaseFeature):
         ]
         scored_interviews = sorted(
             relevant_interviews,
-            key=lambda iv: iv.answered_at or iv.asked_at,
+            key=lambda iv: (1 if iv.hater_central_used_at is None else 0, iv.answered_at or iv.asked_at),
             reverse=True,
         )[:interview_quotes_limit]
 

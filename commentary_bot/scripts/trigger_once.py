@@ -42,6 +42,8 @@ async def _run(
     season_id: Optional[int] = None,
     target_filter: Optional[str] = None,
     forced_angle: Optional[str] = None,
+    match_id: Optional[int] = None,
+    no_save: bool = False,
 ) -> None:
     settings = Settings.from_env()
     settings.validate_required(require_telegram=send)
@@ -93,6 +95,8 @@ async def _run(
                 ]
             if forced_angle:
                 gen_kwargs["forced_angle"] = forced_angle
+        if feature.name in ("hater_central", "pundits") and match_id is not None:
+            gen_kwargs["match_id"] = int(match_id)
         result = await feature.generate(**gen_kwargs)
 
         print(f"\n{'=' * 55} [Post {idx}/{max(1, count)}]")
@@ -150,29 +154,32 @@ async def _run(
                 delivery_mode = "text"
                 print(f"Sent to Telegram! message_id={msg_id} (mode={delivery_mode})")
 
-        await state_store.record_post(
-            PostRecord(
-                branch=feature.name,
-                primary_targets=result.primary_targets,
-                focal_targets=result.focal_targets,
-                slander_names=result.slander_names,
-                angle=result.angle,
-                message_text=result.text,
-                season_key=snapshot.season_key,
-                format_style=result.format_style,
-                matchweek=result.matchweek or snapshot.current_matchweek,
-                scratchpad=result.scratchpad,
-                tools_used=result.tools_used,
-                writer_model=result.writer_model,
-                delivery_mode=delivery_mode,
-                telegram_message_id=msg_id,
+        if not no_save:
+            await state_store.record_post(
+                PostRecord(
+                    branch=feature.name,
+                    primary_targets=result.primary_targets,
+                    focal_targets=result.focal_targets,
+                    slander_names=result.slander_names,
+                    angle=result.angle,
+                    message_text=result.text,
+                    season_key=snapshot.season_key,
+                    format_style=result.format_style,
+                    matchweek=result.matchweek or snapshot.current_matchweek,
+                    scratchpad=result.scratchpad,
+                    tools_used=result.tools_used,
+                    writer_model=result.writer_model,
+                    delivery_mode=delivery_mode,
+                    telegram_message_id=msg_id,
+                )
             )
-        )
-        if send and result.used_interview_ids:
-            if feature.name == "hater_central":
-                await state_store.mark_interviews_used_by_hater_central(result.used_interview_ids)
-            elif feature.name == "pundits":
-                await state_store.mark_interviews_used_by_pundits(result.used_interview_ids)
+            if send and result.used_interview_ids:
+                if feature.name == "hater_central":
+                    await state_store.mark_interviews_used_by_hater_central(result.used_interview_ids)
+                elif feature.name == "pundits":
+                    await state_store.mark_interviews_used_by_pundits(result.used_interview_ids)
+        else:
+            print("(--no-save enabled: skipped StateDB post recording and interview usage updates)")
 
 
 def main() -> None:
@@ -190,7 +197,9 @@ def main() -> None:
     parser.add_argument("--memory-only", action="store_true", help="Use in-memory StateStore instead of STATE_DATABASE_URL for this run")
     parser.add_argument("--season", type=int, default=None, help="Optional season_id override (e.g. --season 1)")
     parser.add_argument("--target", default=None, help="Comma-separated target player/team filter for hater_central (e.g. Chitin,gaurav,PRIYANK)")
-    parser.add_argument("--angle", default=None, help="Force an angle for hater_central (e.g. interview_receipts)")
+    parser.add_argument("--angle", default=None, help="Force an angle for hater_central/pundits (e.g. interview_receipts)")
+    parser.add_argument("--match-id", type=int, default=None, help="Focus pundits debate on a specific match ID")
+    parser.add_argument("--no-save", action="store_true", help="Read from STATE_DATABASE_URL (including interview quotes) without writing posts or marking quotes used")
     args = parser.parse_args()
 
     if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
@@ -210,6 +219,8 @@ def main() -> None:
             season_id=args.season,
             target_filter=args.target,
             forced_angle=args.angle,
+            match_id=args.match_id,
+            no_save=bool(args.no_save),
         )
     )
 

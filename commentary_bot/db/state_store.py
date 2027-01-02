@@ -314,8 +314,9 @@ class StateStore(Protocol):
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
         unused_by_pundits_only: bool = False,
+        cooldown_posts: int = 3,
     ) -> List[InterviewRecord]:
-        """Return recently answered interviews (newest first)."""
+        """Return recently answered interviews (newest first), honoring per-feature post cooldowns."""
         ...
 
     async def mark_interviews_used_by_hater_central(
@@ -560,14 +561,33 @@ class MemoryStateStore:
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
         unused_by_pundits_only: bool = False,
+        cooldown_posts: int = 3,
     ) -> List[InterviewRecord]:
         items = [r for r in self._interviews if r.status == "answered"]
         if season_id is not None:
             items = [r for r in items if r.season_id == int(season_id)]
         if unused_by_hater_central_only:
-            items = [r for r in items if r.hater_central_used_at is None]
+            hc_posts = list(self._posts_by_branch.get("hater_central", ()))
+            items = [
+                r
+                for r in items
+                if r.hater_central_used_at is None
+                or (
+                    cooldown_posts > 0
+                    and sum(1 for p in hc_posts if p.posted_at > r.hater_central_used_at) >= cooldown_posts
+                )
+            ]
         if unused_by_pundits_only:
-            items = [r for r in items if r.pundits_used_at is None]
+            p_posts = list(self._posts_by_branch.get("pundits", ()))
+            items = [
+                r
+                for r in items
+                if r.pundits_used_at is None
+                or (
+                    cooldown_posts > 0
+                    and sum(1 for p in p_posts if p.posted_at > r.pundits_used_at) >= cooldown_posts
+                )
+            ]
         items.sort(
             key=lambda r: (r.answered_at or r.asked_at, r.id or 0),
             reverse=True,
@@ -583,7 +603,7 @@ class MemoryStateStore:
             return
         now = datetime.now(timezone.utc)
         for idx, rec in enumerate(self._interviews):
-            if rec.id in id_set and rec.hater_central_used_at is None:
+            if rec.id in id_set:
                 self._interviews[idx] = replace(rec, hater_central_used_at=now)
 
     async def mark_interviews_used_by_pundits(
@@ -595,7 +615,7 @@ class MemoryStateStore:
             return
         now = datetime.now(timezone.utc)
         for idx, rec in enumerate(self._interviews):
-            if rec.id in id_set and rec.pundits_used_at is None:
+            if rec.id in id_set:
                 self._interviews[idx] = replace(rec, pundits_used_at=now)
 
     async def has_boot_marker(self, marker_key: str) -> bool:
@@ -1199,9 +1219,11 @@ class PostgresStateStore:
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
         unused_by_pundits_only: bool = False,
+        cooldown_posts: int = 3,
     ) -> List[InterviewRecord]:
         await self.ensure_schema()
         safe_limit = max(1, int(limit))
+        safe_cd = int(cooldown_posts)
 
         async def _query(conn: psycopg.AsyncConnection[Any]) -> List[InterviewRecord]:
             clauses = ["status = 'answered'"]
@@ -1210,9 +1232,23 @@ class PostgresStateStore:
                 clauses.append("season_id = %s")
                 params.append(int(season_id))
             if unused_by_hater_central_only:
-                clauses.append("hater_central_used_at IS NULL")
+                if safe_cd > 0:
+                    clauses.append(
+                        "(hater_central_used_at IS NULL OR "
+                        "(SELECT COUNT(*) FROM hater_central_posts hcp WHERE hcp.posted_at > player_interviews.hater_central_used_at) >= %s)"
+                    )
+                    params.append(safe_cd)
+                else:
+                    clauses.append("hater_central_used_at IS NULL")
             if unused_by_pundits_only:
-                clauses.append("pundits_used_at IS NULL")
+                if safe_cd > 0:
+                    clauses.append(
+                        "(pundits_used_at IS NULL OR "
+                        "(SELECT COUNT(*) FROM pundits_posts pp WHERE pp.posted_at > player_interviews.pundits_used_at) >= %s)"
+                    )
+                    params.append(safe_cd)
+                else:
+                    clauses.append("pundits_used_at IS NULL")
             params.append(safe_limit)
             where_sql = " AND ".join(clauses)
             async with conn.cursor() as cur:
@@ -1245,7 +1281,7 @@ class PostgresStateStore:
                 await cur.execute(
                     """
                     UPDATE player_interviews
-                    SET hater_central_used_at = COALESCE(hater_central_used_at, NOW())
+                    SET hater_central_used_at = NOW()
                     WHERE id = ANY(%s)
                     """,
                     (clean_ids,),
@@ -1268,7 +1304,7 @@ class PostgresStateStore:
                 await cur.execute(
                     """
                     UPDATE player_interviews
-                    SET pundits_used_at = COALESCE(pundits_used_at, NOW())
+                    SET pundits_used_at = NOW()
                     WHERE id = ANY(%s)
                     """,
                     (clean_ids,),

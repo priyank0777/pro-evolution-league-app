@@ -189,14 +189,21 @@ def _is_target_excluded(target_id: str, excluded_prefixed: set[str], excluded_te
     return False
 
 
-def _pick_lead_from_buckets(leads: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+_BUCKET_CATEGORY_LABELS: Dict[str, str] = {
+    BUCKET_MATCH_DRAMA: "match",
+    BUCKET_TEAM_TRENDS: "team",
+    BUCKET_PLAYER_SPLITS: "players_or_rivalry",
+}
+
+
+def _pick_two_category_leads(leads: Sequence[Dict[str, Any]], k: int = 2) -> List[Dict[str, Any]]:
     """
-    Select 1 lead by first sampling 1 weighted representative per non-empty Storyline Bucket,
-    then picking among those representatives (weighted by severity). Prevents high-volume
-    buckets from drowning out other debate storylines.
+    Randomly pick up to `k` distinct categories from the 3 debate categories
+    (1: match, 2: team, 3: players/rivalries) and sample 1 severity-weighted lead
+    from each chosen category.
     """
     if not leads:
-        return None
+        return []
 
     def _weight(item: Dict[str, Any]) -> float:
         return max(1.0, float(item.get("severity", 50.0)))
@@ -210,18 +217,29 @@ def _pick_lead_from_buckets(leads: Sequence[Dict[str, Any]]) -> Optional[Dict[st
         else:
             overflow.append(lead)
 
-    representatives: List[Dict[str, Any]] = []
-    for b in STORYLINE_BUCKETS:
-        pool = by_bucket[b]
-        if not pool:
-            continue
-        representatives.append(random.choices(pool, weights=[_weight(item) for item in pool], k=1)[0])
+    non_empty_buckets = [b for b in STORYLINE_BUCKETS if by_bucket[b]]
+    if non_empty_buckets:
+        chosen_buckets = random.sample(non_empty_buckets, k=min(k, len(non_empty_buckets)))
+        picked: List[Dict[str, Any]] = []
+        for b in chosen_buckets:
+            pool = by_bucket[b]
+            choice = dict(random.choices(pool, weights=[_weight(item) for item in pool], k=1)[0])
+            choice["category"] = _BUCKET_CATEGORY_LABELS.get(b, b)
+            picked.append(choice)
+        return picked
 
-    final_pool = representatives or overflow or list(leads)
-    return random.choices(final_pool, weights=[_weight(item) for item in final_pool], k=1)[0]
+    if overflow:
+        choice = dict(random.choices(overflow, weights=[_weight(item) for item in overflow], k=1)[0])
+        return [choice]
+    return []
 
-RESEARCHER_SYSTEM_PROMPT = """You are a football studio producer researching the single hottest, most debate-worthy storyline from verified eFootball league data.
-Call tools in parallel to inspect match scores, 2v2 duo splits, player timelines, standings, and head-to-head trends around the candidate lead(s).
+
+def _pick_lead_from_buckets(leads: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    picked = _pick_two_category_leads(leads, k=1)
+    return picked[0] if picked else None
+
+RESEARCHER_SYSTEM_PROMPT = """You are a football studio producer researching the hottest, most debate-worthy storylines from verified eFootball league data.
+Call tools in parallel to inspect match scores, 2v2 duo splits, player timelines, standings, and head-to-head trends around all provided debate segment lead(s).
 Every stat must come directly from tool output. Never invent scores, streaks, or player names."""
 
 
@@ -341,7 +359,7 @@ def _build_debate_prompts(
     anchor: Dict[str, Any],
     pundits: Sequence[Dict[str, Any]],
     allowed_speakers: Sequence[str],
-    chosen_lead: Dict[str, Any],
+    chosen_leads: Sequence[Dict[str, Any]],
     dossier: Sequence[Dict[str, Any]],
     recent_posts: Sequence[str],
     target_turns: Tuple[int, int],
@@ -358,7 +376,7 @@ def _build_debate_prompts(
     min_turns, max_turns = target_turns
     cast_brief = _format_cast_brief(anchor, pundits, allow_lore_target=allow_lore_target)
     dossier_json = json.dumps(list(dossier), ensure_ascii=False, separators=(",", ":"))
-    lead_json = json.dumps(chosen_lead, ensure_ascii=False, separators=(",", ":"))
+    leads_json = json.dumps(list(chosen_leads), ensure_ascii=False, separators=(",", ":"))
     recent_block = format_recent_posts_block(recent_posts)
     if recent_block:
         recent_block = "\n\n" + recent_block + "\n(Do NOT repeat the same topic framing or jokes.)"
@@ -417,14 +435,25 @@ STRICT TTS & GROUNDING RULES:
     if upcoming_fixtures:
         preview_turns = max(3, min(5, round(max_turns * 0.25)))
         upcoming_json = json.dumps(list(upcoming_fixtures), ensure_ascii=False, separators=(",", ":"))
+        seg_guidance = (
+            "Spend the FIRST ~3/4 of the show splitting cleanly across BOTH main debate segments above "
+            "(Segment 1 then Kate pivoting naturally into Segment 2)."
+            if len(chosen_leads) >= 2
+            else "Spend the FIRST ~3/4 of the show debating the main debate segment above."
+        )
         preview_block = (
             f"\n\nSHOW PACING — 3/4 MAIN DEBATE + 1/4 UPCOMING FIXTURE LOOKAHEAD:\n"
-            f"- Spend the FIRST ~3/4 of the show debating the PRIMARY DEBATE ANGLE above.\n"
+            f"- {seg_guidance}\n"
             f"- In the FINAL ~{preview_turns} turns (with Kate pivoting into a quick lookahead segment before closing), "
             f"have the panel hype 1-2 of the exciting UPCOMING UNPLAYED FIXTURES below — calling out rival rematches, "
             f"title/bottom battles, or best-vs-best / worst-vs-worst player duels — and throw out bold score predictions.\n"
             f"- These upcoming matches have NOT been played yet: NEVER invent a final score as if they already happened.\n"
             f"UPCOMING FIXTURES:\n{upcoming_json}"
+        )
+    elif len(chosen_leads) >= 2:
+        preview_block = (
+            "\n\nSHOW PACING — TWO-SEGMENT DEBATE:\n"
+            "- Split the show cleanly across BOTH main debate segments above (Segment 1, then Kate pivoting naturally into Segment 2)."
         )
 
     season_mode_block = ""
@@ -449,16 +478,17 @@ STRICT TTS & GROUNDING RULES:
         quotes_json = json.dumps(list(interview_quotes), ensure_ascii=False, separators=(",", ":"))
         quotes_block = (
             "\n\n<VERIFIED_PLAYER_INTERVIEW_QUOTES>\n"
-            "OPTIONAL POST-MATCH PRESS CONFERENCE QUOTES (only bring up on air if genuinely relevant and funny):\n"
-            "- DO NOT force quotes into the debate. Only cite a quote if it directly exposes hypocrisy or sharpens the banter on the topic.\n"
-            "- If you quote one on air, paraphrase or speak the short English quote naturally (keeping TTS rules: no hyphens, no ALL-CAPS) and include its `interview_id` in `used_interview_ids`.\n"
-            "- If no quote fits naturally, ignore all of them and return `\"used_interview_ids\": []`. NEVER invent quotes.\n"
+            "OPTIONAL POST-MATCH PRESS CONFERENCE QUOTES — SPRINKLE LIKE SALT (DO NOT OVERUSE):\n"
+            "- Use at most 1–2 brief, punchy quote references across the entire show, ONLY where a quote directly fits Segment 1 or Segment 2 and sharpens the banter.\n"
+            "- Never turn the debate into a quote-reading session. If a quote doesn't naturally elevate the argument, skip it.\n"
+            "- When referencing a quote on air, keep TTS rules (natural speech, no hyphens, no ALL-CAPS) and include its `interview_id` in `used_interview_ids`.\n"
+            "- If no quote is used, return `\"used_interview_ids\": []`. NEVER invent quotes.\n"
             f"{quotes_json}\n"
             "</VERIFIED_PLAYER_INTERVIEW_QUOTES>"
         )
 
     user_prompt = (
-        f"PRIMARY DEBATE ANGLE:\n{lead_json}\n\n"
+        f"MAIN DEBATE SEGMENTS ({len(chosen_leads)} SELECTED FROM MATCH / TEAM / PLAYERS CATEGORIES):\n{leads_json}\n\n"
         f"VERIFIED LEAGUE TOOL DOSSIER:\n{dossier_json}{quotes_block}{preview_block}{season_mode_block}\n\n"
         f"Write the JSON debate object ({min_turns}-{max_turns} turns) now."
     )
@@ -490,7 +520,7 @@ class PunditsFeature(BaseFeature):
 
     async def _gather_tool_dossier(
         self,
-        chosen_lead: Dict[str, Any],
+        chosen_leads: Sequence[Dict[str, Any]],
         snapshot: SeasonSnapshot,
         llm_runner: GeminiRunner,
         tool_stage: StagePolicy,
@@ -514,8 +544,8 @@ class PunditsFeature(BaseFeature):
 
         allowed = [n for n in tool_map if n not in {"get_season_context", "scan_anomalies"}] or list(tool_map.keys())
         brief = (
-            f"Verify all stats, match scores, standings, and 2v2 duo splits around this debate storyline:\n"
-            f"{json.dumps(chosen_lead, ensure_ascii=False)}\n"
+            f"Verify all stats, match scores, standings, and 2v2 duo splits around these debate storylines:\n"
+            f"{json.dumps(list(chosen_leads), ensure_ascii=False)}\n"
             f"Call up to {max_calls_per_wave} targeted tools in parallel."
         )
         if preseed_json:
@@ -577,6 +607,7 @@ class PunditsFeature(BaseFeature):
         tweet_card_override: Optional[bool] = None,
         target_filter: Optional[Sequence[str]] = None,
         forced_angle: Optional[str] = None,
+        match_id: Optional[int] = None,
     ) -> FeatureResult:
         del now_ist, forced_format, tweet_card_override
         pipeline = self.load_pipeline()
@@ -750,14 +781,61 @@ class PunditsFeature(BaseFeature):
                 else:
                     lead_pool = [*lead_pool, receipt_lead]
 
-        chosen_lead = _pick_lead_from_buckets(lead_pool) or {
-            "type": "season_overview",
-            "target_id": f"season:{snapshot.season_key}",
-            "headline": f"Matchweek {snapshot.current_matchweek} Title Race",
-            "summary": "Review the latest standings, form trends, and standout duos.",
-        }
+        if match_id is not None:
+            m = snapshot.matches_by_id.get(int(match_id))
+            if m is None:
+                raise ValueError(f"Match {match_id} not found in loaded season snapshot.")
+            ht = snapshot.teams_by_id.get(m.home_team_id)
+            at = snapshot.teams_by_id.get(m.away_team_id)
+            ht_name = ht.name if ht else f"Team {m.home_team_id}"
+            at_name = at.name if at else f"Team {m.away_team_id}"
+            score_str = (
+                f"{m.home_score}-{m.away_score}"
+                if m.home_score is not None and m.away_score is not None
+                else m.status
+            )
+            m_stats = snapshot.stats_by_match.get(m.id, ())
+            stat_snippets = [
+                f"{snapshot.players_by_id[st.user_id].name if st.user_id in snapshot.players_by_id else st.user_id} "
+                f"({st.goals}G {st.assists}A, {st.total_points} pts)"
+                for st in m_stats
+            ]
+            chosen_leads: List[Dict[str, Any]] = [
+                {
+                    "type": "match_spotlight",
+                    "bucket": BUCKET_MATCH_DRAMA,
+                    "category": "match",
+                    "polarity": "all",
+                    "severity": 100.0,
+                    "target_id": f"match:{ht_name} vs {at_name}",
+                    "headline": f"{ht_name} {score_str} {at_name}",
+                    "summary": (
+                        f"MW{m.matchweek} {ht_name} {score_str} {at_name} (match_id={m.id}). "
+                        + ("Player stats: " + "; ".join(stat_snippets) if stat_snippets else "")
+                    ),
+                }
+            ]
+        elif forced_angle == "interview_receipts":
+            picked_single = _pick_lead_from_buckets(lead_pool)
+            chosen_leads = [picked_single] if picked_single else []
+        else:
+            chosen_leads = _pick_two_category_leads(lead_pool, k=2)
 
-        lead_text_low = f"{chosen_lead.get('target_id', '')} {chosen_lead.get('summary', '')}".lower()
+        if not chosen_leads:
+            chosen_leads = [
+                {
+                    "type": "season_overview",
+                    "category": "team",
+                    "target_id": f"season:{snapshot.season_key}",
+                    "headline": f"Matchweek {snapshot.current_matchweek} Title Race",
+                    "summary": "Review the latest standings, form trends, and standout duos.",
+                }
+            ]
+        chosen_lead = chosen_leads[0]
+
+        lead_text_low = " ".join(
+            f"{ld.get('target_id', '')} {ld.get('summary', '')}" for ld in chosen_leads
+        ).lower()
         relevant_interviews = [
             iv
             for iv in unused_interviews
@@ -769,11 +847,14 @@ class PunditsFeature(BaseFeature):
                 or iv.target_team_name.lower() in lead_text_low
             )
         ]
+        # Sprinkle like salt: cap to at most 3 relevant quotes across the 2 segments,
+        # preferring never-used quotes before cooled-down callbacks.
+        salt_cap = min(3, interview_quotes_limit)
         scored_interviews = sorted(
             relevant_interviews,
-            key=lambda iv: iv.answered_at or iv.asked_at,
+            key=lambda iv: (1 if iv.pundits_used_at is None else 0, iv.answered_at or iv.asked_at),
             reverse=True,
-        )[:interview_quotes_limit]
+        )[:salt_cap]
         interview_quote_payloads: List[Dict[str, Any]] = [
             {
                 "interview_id": int(iv.id),
@@ -791,7 +872,7 @@ class PunditsFeature(BaseFeature):
         offered_interview_ids = {int(q["interview_id"]) for q in interview_quote_payloads}
 
         dossier, tools_used = await self._gather_tool_dossier(
-            chosen_lead=chosen_lead,
+            chosen_leads=chosen_leads,
             snapshot=snapshot,
             llm_runner=llm_runner,
             tool_stage=tool_stage,
@@ -811,7 +892,7 @@ class PunditsFeature(BaseFeature):
             anchor=anchor,
             pundits=pundits,
             allowed_speakers=allowed_speakers,
-            chosen_lead=chosen_lead,
+            chosen_leads=chosen_leads,
             dossier=dossier,
             recent_posts=recent_posts,
             target_turns=target_turns,
@@ -897,8 +978,12 @@ class PunditsFeature(BaseFeature):
         episode_num = len(season_posts) + 1
         audio_filename = f"Season {season_num} Episode {episode_num}.mp3"
 
-        target_id = str(chosen_lead.get("target_id") or "")
-        primary_targets = (target_id,) if target_id else ()
+        primary_targets_list: List[str] = []
+        for ld in chosen_leads:
+            tid = str(ld.get("target_id") or "").strip()
+            if tid and tid not in primary_targets_list:
+                primary_targets_list.append(tid)
+        primary_targets = tuple(primary_targets_list[:2])
         canonical_angle = normalize_canonical_angle(
             str(chosen_lead.get("type") or ""),
             allowed=ALL_CANONICAL_ANGLES,
