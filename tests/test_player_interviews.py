@@ -841,16 +841,17 @@ class TestHaterCentralInterviewIntegration(unittest.IsolatedAsyncioTestCase):
             await engine._execute_once("hater_central")
             self.assertEqual(sender.sent, [(-100222, "Roast text")])
             self.assertEqual(await store.get_recent_posts("hater_central"), [])
-            self.assertTrue(await store.has_boot_marker("dev_test:hater_central:-100222"))
 
-            # 2) Simulated restart with TRIGGER_ON_BOOT=true -> skips duplicate DEV test
+            # 2) Redeploy / restart with TRIGGER_ON_BOOT=true -> sends DEV boot test again
             engine._init_schedules()
             await engine._execute_once("hater_central")
-            self.assertEqual(len(sender.sent), 1)
+            self.assertEqual(len(sender.sent), 2)
+            self.assertEqual(sender.sent[1], (-100222, "Roast text"))
+            self.assertEqual(await store.get_recent_posts("hater_central"), [])
 
             # 3) Subsequent scheduled run (not in _boot_pending) -> goes to MAIN group (None -> -100111) & records post
             await engine._execute_once("hater_central")
-            self.assertEqual(sender.sent[1], (None, "Roast text"))
+            self.assertEqual(sender.sent[2], (None, "Roast text"))
             self.assertEqual(len(await store.get_recent_posts("hater_central")), 1)
 
 

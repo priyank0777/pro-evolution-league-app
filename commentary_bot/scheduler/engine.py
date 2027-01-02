@@ -261,19 +261,7 @@ class SchedulerEngine:
                 return
 
             dev_chat_id = int(getattr(self._settings, "dev_telegram_chat_id", 0) or 0)
-            dev_marker = f"dev_test:{feature_name}:{dev_chat_id}" if dev_chat_id else ""
-            is_dev_boot_test = bool(
-                dev_chat_id
-                and feature_name in self._boot_pending
-                and not await self._state_store.has_boot_marker(dev_marker)
-            )
-            if feature_name in self._boot_pending and dev_chat_id and not is_dev_boot_test:
-                logger.info(
-                    "Skipping duplicate boot trigger for '%s' (DEV test already sent to %s).",
-                    feature_name,
-                    dev_chat_id,
-                )
-                return
+            is_dev_boot_test = bool(dev_chat_id and feature_name in self._boot_pending)
 
             result = await feature.generate(
                 snapshot=snapshot,
@@ -289,7 +277,6 @@ class SchedulerEngine:
                 chat_id_override=target_chat_override,
             )
             if is_dev_boot_test:
-                await self._state_store.mark_boot_marker(dev_marker)
                 logger.info(
                     "Posted DEV boot test '%s' to chat=%s message_id=%s mode=%s (cooldowns & interviews untouched).",
                     feature.name,
