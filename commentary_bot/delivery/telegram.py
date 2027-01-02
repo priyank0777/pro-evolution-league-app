@@ -209,11 +209,15 @@ class TelegramSender:
         photo_bytes: bytes,
         caption: Optional[str] = None,
         filename: str = "tweet.png",
+        *,
+        parse_mode: Optional[str] = None,
     ) -> int:
-        """Send a PNG/JPEG image to Telegram with optional caption and retry handling."""
+        """Send a PNG/JPEG image to Telegram with optional caption/parse_mode and retry handling."""
         data: Dict[str, Any] = {"chat_id": str(self._chat_id)}
         if caption:
             data["caption"] = caption[:TELEGRAM_MAX_CAPTION_LEN]
+        if parse_mode:
+            data["parse_mode"] = parse_mode
         return await self._post_with_retries(
             "sendPhoto",
             lambda client, url: client.post(

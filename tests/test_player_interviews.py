@@ -252,12 +252,18 @@ class TestAppInterviewPush(unittest.TestCase):
             # AUTO_DRAWN match must be skipped
             self.assertIsNone(interview_push.build_match_interview_context(db, self.m3_id))
 
+        sent_photos = []
         sent_messages = []
         stored_rows = []
         fake_existing = set()
 
+        def fake_photo_sender(token, chat_id, photo_bytes, caption_html, filename):
+            mid = 500 + len(sent_photos)
+            sent_photos.append((chat_id, photo_bytes, caption_html, filename, mid))
+            return mid
+
         def fake_sender(token, chat_id, text_html):
-            mid = 500 + len(sent_messages)
+            mid = 600 + len(sent_messages)
             sent_messages.append((chat_id, text_html, mid))
             return mid
 
@@ -298,12 +304,18 @@ class TestAppInterviewPush(unittest.TestCase):
                 insert_rows_fn=fake_insert,
                 question_generator=fake_gen,
                 message_sender=fake_sender,
+                photo_sender=fake_photo_sender,
             )
             self.assertTrue(ok1)
-            self.assertEqual(len(sent_messages), 3)
+            self.assertEqual(len(sent_photos), 3)
+            self.assertEqual(len(sent_messages), 0)
             self.assertEqual(len(stored_rows), 3)
-            self.assertIn('tg://user?id=1001', sent_messages[0][1])
-            self.assertIn('tg://user?id=1004', sent_messages[1][1])
+            self.assertTrue(all(p[1].startswith(b"\x89PNG\r\n\x1a\n") for p in sent_photos))
+            self.assertIn('tg://user?id=1001', sent_photos[0][2])
+            self.assertIn('tg://user?id=1004', sent_photos[1][2])
+            self.assertIn('Alpha FC', sent_photos[0][2])
+            self.assertIn('Reply directly to this photo with a voice note', sent_photos[0][2])
+            self.assertNotIn('Piers Moron', sent_photos[0][2])
             self.assertEqual({r["telegram_message_id"] for r in stored_rows}, {500, 501, 502})
 
             # Second run must be idempotent (0 new messages)
@@ -316,9 +328,10 @@ class TestAppInterviewPush(unittest.TestCase):
                 insert_rows_fn=fake_insert,
                 question_generator=fake_gen,
                 message_sender=fake_sender,
+                photo_sender=fake_photo_sender,
             )
             self.assertTrue(ok2)
-            self.assertEqual(len(sent_messages), 3)
+            self.assertEqual(len(sent_photos), 3)
 
     def test_emit_match_accepted_triggers_interview_even_without_league_bot_push(self) -> None:
         with self.SessionLocal() as db:

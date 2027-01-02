@@ -14,9 +14,11 @@ from commentary_bot.db.league_reader import fetch_player_links
 from commentary_bot.db.snapshot import load_season_snapshot
 from commentary_bot.db.state_store import InterviewRecord, StateStore
 from commentary_bot.delivery.telegram import TelegramSender
+from commentary_bot.features.player_interview.card import render_interview_card_png
 from commentary_bot.features.player_interview.context import (
     MatchInterviewDossier,
     build_snapshot_match_dossier,
+    format_interview_caption_html,
     format_interview_question_html,
     load_interview_config,
 )
@@ -262,7 +264,40 @@ async def generate_and_send_match_interviews(
         if not dry_run:
             if telegram_sender is None:
                 raise RuntimeError("telegram_sender is required when dry_run=False.")
-            tg_msg_id = await telegram_sender.send_message(html_msg, parse_mode="HTML")
+            caption_html = format_interview_caption_html(
+                question_index=responder.question_index,
+                total_questions=len(dossier.responders),
+                dossier=dossier,
+                responder=responder,
+            )
+            try:
+                p = responder.player
+                png_bytes = await asyncio.to_thread(
+                    render_interview_card_png,
+                    question_index=responder.question_index,
+                    total_questions=len(dossier.responders),
+                    matchweek=dossier.matchweek,
+                    home_team_name=dossier.home_team_name,
+                    away_team_name=dossier.away_team_name,
+                    home_score=dossier.home_score,
+                    away_score=dossier.away_score,
+                    player_name=p.name,
+                    team_name=p.team_name,
+                    role_slot=responder.role_slot,
+                    match_goals=p.match_goals,
+                    match_assists=p.match_assists,
+                    match_points=p.match_points,
+                    question_text=q_text,
+                )
+                tg_msg_id = await telegram_sender.send_photo(
+                    png_bytes,
+                    caption=caption_html,
+                    filename=f"presser_m{dossier.match_id}_q{responder.question_index}.png",
+                    parse_mode="HTML",
+                )
+            except Exception as exc:
+                logger.warning("Interview card sendPhoto failed (%s); falling back to HTML message.", exc)
+                tg_msg_id = await telegram_sender.send_message(html_msg, parse_mode="HTML")
             if responder.question_index < len(dossier.responders):
                 await asyncio.sleep(0.5)
 

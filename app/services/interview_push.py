@@ -11,9 +11,10 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
+import uuid
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import settings
 from app.database import SessionLocal
 from app.models import Match, MatchStat, MatchStatus, Season, SeasonPlayer, Team, User
+from app.services.interview_card import render_interview_card_png
 from app.services.standings import COUNTED_MATCH_STATUSES, calculate_standings
 
 logger = logging.getLogger(__name__)
@@ -801,6 +803,15 @@ def generate_interview_questions(
     return _fallback_questions(context)
 
 
+_ROLE_BADGES: Dict[str, str] = {
+    "winner": "🏆 Winner's Desk",
+    "loser": "💔 Losing Camp",
+    "home_rep": "🤝 Home Desk",
+    "away_rep": "🤝 Away Desk",
+    "standout_or_underperformer": "🔍 Spotlight",
+}
+
+
 def format_interview_message_html(
     question_index: int,
     total_questions: int,
@@ -816,13 +827,113 @@ def format_interview_message_html(
     esc_q = html.escape(question_text.strip())
     tg_id = p.get("telegram_user_id")
     mention = f'<a href="tg://user?id={tg_id}">{esc_name}</a>' if tg_id is not None else esc_name
+    badge = _ROLE_BADGES.get(str(responder.get("role_slot") or ""), "🎙️ Press Desk")
+    g = int(p.get("match_goals") or 0)
+    a = int(p.get("match_assists") or 0)
+    pts = int(p.get("match_points") or 0)
     return (
-        f"🎙️ <b>Post-Match Press Conference ({question_index}/{total_questions})</b>\n"
-        f"<b>MW{context['matchweek']}:</b> {esc_home} {context['home_score']}–{context['away_score']} {esc_away}\n\n"
-        f"<b>To:</b> {mention} ({esc_team})\n"
-        f"{esc_q}\n\n"
-        f"<i>Reply directly to this message with a voice note.</i>"
+        f"🎙️ <b>PRESS CONFERENCE · Q{question_index}/{total_questions}</b>  |  <code>MW{context['matchweek']}</code>\n"
+        f"<b>{esc_home} {context['home_score']}–{context['away_score']} {esc_away}</b>\n\n"
+        f"👤 {mention} · <i>{esc_team}</i>  ({html.escape(badge)})\n"
+        f"📊 <code>{g}G · {a}A · {pts:,} pts</code>\n\n"
+        f"<blockquote>{esc_q}</blockquote>\n\n"
+        f"🎤 <i>Reply directly to this message with a voice note</i>"
     )
+
+
+def format_interview_caption_html(
+    question_index: int,
+    total_questions: int,
+    context: Dict[str, Any],
+    responder: Dict[str, Any],
+) -> str:
+    """Render a minimal Telegram HTML caption for the Piers Moron PNG card."""
+    del question_index, total_questions, context
+    p = responder["player"]
+    esc_name = html.escape(str(p["name"]))
+    esc_team = html.escape(str(p["team_name"]))
+    tg_id = p.get("telegram_user_id")
+    mention = f'<a href="tg://user?id={tg_id}">{esc_name}</a>' if tg_id is not None else esc_name
+    return (
+        f"🎤 {mention} · <i>{esc_team}</i>\n"
+        f"<i>Reply directly to this photo with a voice note</i>"
+    )
+
+
+def send_commentary_photo_message(
+    bot_token: str,
+    chat_id: int,
+    photo_bytes: bytes,
+    caption_html: str,
+    filename: str = "presser.png",
+) -> Optional[int]:
+    """Send a PNG photo with an HTML caption to Telegram via stdlib urllib multipart/form-data."""
+    boundary = f"----PiersMoronBoundary{uuid.uuid4().hex}"
+    parts: List[bytes] = []
+
+    def _add_field(name: str, value: str) -> None:
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+
+    _add_field("chat_id", str(int(chat_id)))
+    _add_field("caption", caption_html[:1024])
+    _add_field("parse_mode", "HTML")
+    parts.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="photo"; filename="{filename}"\r\n'
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8")
+        + photo_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if data.get("ok") and isinstance(data.get("result"), dict):
+                return int(data["result"]["message_id"])
+            logger.warning("Commentary sendPhoto rejected: %s", _redact(str(data), (bot_token,)))
+            return None
+        except urllib.error.HTTPError as exc:
+            body_text = ""
+            try:
+                body_text = exc.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            if exc.code == 429 and attempt < len(_RETRY_DELAYS):
+                retry_after = _RETRY_DELAYS[attempt]
+                try:
+                    retry_after = float(json.loads(body_text).get("parameters", {}).get("retry_after", retry_after))
+                except Exception:
+                    pass
+                time.sleep(min(60.0, max(1.0, retry_after)))
+                continue
+            if exc.code >= 500 and attempt < len(_RETRY_DELAYS):
+                time.sleep(_RETRY_DELAYS[attempt])
+                continue
+            logger.warning("Commentary sendPhoto HTTP %s: %s", exc.code, _redact(body_text[:200], (bot_token,)))
+            return None
+        except Exception as exc:
+            if attempt < len(_RETRY_DELAYS):
+                time.sleep(_RETRY_DELAYS[attempt])
+                continue
+            logger.warning("Commentary sendPhoto failed: %s", _redact(str(exc), (bot_token,)))
+            return None
+    return None
 
 
 def send_commentary_html_message(
@@ -973,6 +1084,7 @@ def dispatch_match_interview(
     insert_rows_fn: Callable[[Any, Sequence[Dict[str, Any]]], None] = _insert_interview_rows,
     question_generator: Callable[[Dict[str, Any], Sequence[Tuple[int, str]]], Tuple[List[Dict[str, str]], str]] = generate_interview_questions,
     message_sender: Callable[[str, int, str], Optional[int]] = send_commentary_html_message,
+    photo_sender: Optional[Callable[[str, int, bytes, str, str], Optional[int]]] = send_commentary_photo_message,
 ) -> bool:
     """Generate 3 dynamic questions, send 3 tagged HTML messages, and save rows to STATE_DATABASE_URL."""
     if not is_interview_push_configured():
@@ -1021,14 +1133,51 @@ def dispatch_match_interview(
         total = len(context["responders"])
         for idx, (responder, q_item) in enumerate(zip(context["responders"], questions)):
             p = responder["player"]
-            msg_html = format_interview_message_html(
-                question_index=responder["question_index"],
-                total_questions=total,
-                context=context,
-                responder=responder,
-                question_text=q_item["question"],
-            )
-            msg_id = message_sender(bot_token, chat_id, msg_html)
+            msg_id: Optional[int] = None
+            if photo_sender is not None:
+                try:
+                    png_bytes = render_interview_card_png(
+                        question_index=responder["question_index"],
+                        total_questions=total,
+                        matchweek=context["matchweek"],
+                        home_team_name=context["home_team_name"],
+                        away_team_name=context["away_team_name"],
+                        home_score=context["home_score"],
+                        away_score=context["away_score"],
+                        player_name=p["name"],
+                        team_name=p["team_name"],
+                        role_slot=responder["role_slot"],
+                        match_goals=int(p.get("match_goals") or 0),
+                        match_assists=int(p.get("match_assists") or 0),
+                        match_points=int(p.get("match_points") or 0),
+                        question_text=q_item["question"],
+                    )
+                    caption_html = format_interview_caption_html(
+                        question_index=responder["question_index"],
+                        total_questions=total,
+                        context=context,
+                        responder=responder,
+                    )
+                    msg_id = photo_sender(
+                        bot_token,
+                        chat_id,
+                        png_bytes,
+                        caption_html,
+                        f"presser_m{context['match_id']}_q{responder['question_index']}.png",
+                    )
+                except Exception as exc:
+                    logger.warning("Interview card photo_sender failed (%s); falling back to HTML message.", exc)
+                    msg_id = None
+
+            if msg_id is None:
+                msg_html = format_interview_message_html(
+                    question_index=responder["question_index"],
+                    total_questions=total,
+                    context=context,
+                    responder=responder,
+                    question_text=q_item["question"],
+                )
+                msg_id = message_sender(bot_token, chat_id, msg_html)
             if idx < total - 1:
                 time.sleep(0.5)
             rows.append(

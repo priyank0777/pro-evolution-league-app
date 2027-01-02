@@ -573,6 +573,15 @@ def build_snapshot_match_dossier(
     )
 
 
+_ROLE_BADGES: Dict[str, str] = {
+    "winner": "🏆 Winner's Desk",
+    "loser": "💔 Losing Camp",
+    "home_rep": "🤝 Home Desk",
+    "away_rep": "🤝 Away Desk",
+    "standout_or_underperformer": "🔍 Spotlight",
+}
+
+
 def format_interview_question_html(
     question_index: int,
     total_questions: int,
@@ -593,11 +602,35 @@ def format_interview_question_html(
         if p.telegram_user_id is not None
         else esc_name
     )
+    badge = _ROLE_BADGES.get(responder.role_slot, "🎙️ Press Desk")
 
     return (
-        f"🎙️ <b>Post-Match Press Conference ({question_index}/{total_questions})</b>\n"
-        f"<b>MW{dossier.matchweek}:</b> {esc_home} {dossier.home_score}–{dossier.away_score} {esc_away}\n\n"
-        f"<b>To:</b> {mention} ({esc_team})\n"
-        f"{esc_q}\n\n"
-        f"<i>Reply directly to this message with a voice note.</i>"
+        f"🎙️ <b>PRESS CONFERENCE · Q{question_index}/{total_questions}</b>  |  <code>MW{dossier.matchweek}</code>\n"
+        f"<b>{esc_home} {dossier.home_score}–{dossier.away_score} {esc_away}</b>\n\n"
+        f"👤 {mention} · <i>{esc_team}</i>  ({html.escape(badge)})\n"
+        f"📊 <code>{p.match_goals}G · {p.match_assists}A · {p.match_points:,} pts</code>\n\n"
+        f"<blockquote>{esc_q}</blockquote>\n\n"
+        f"🎤 <i>Reply directly to this message with a voice note</i>"
+    )
+
+
+def format_interview_caption_html(
+    question_index: int,
+    total_questions: int,
+    dossier: MatchInterviewDossier,
+    responder: ResponderAssignment,
+) -> str:
+    """Render a minimal Telegram HTML caption for the Piers Moron PNG card."""
+    del question_index, total_questions, dossier
+    p = responder.player
+    esc_name = html.escape(p.name)
+    esc_team = html.escape(p.team_name)
+    mention = (
+        f'<a href="tg://user?id={p.telegram_user_id}">{esc_name}</a>'
+        if p.telegram_user_id is not None
+        else esc_name
+    )
+    return (
+        f"🎤 {mention} · <i>{esc_team}</i>\n"
+        f"<i>Reply directly to this photo with a voice note</i>"
     )
