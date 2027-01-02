@@ -132,6 +132,13 @@ CREATE INDEX IF NOT EXISTS idx_player_interviews_status
     ON player_interviews (status, asked_at DESC);
 """
 
+BOOT_MARKERS_DDL = """
+CREATE TABLE IF NOT EXISTS commentary_boot_markers (
+    marker_key TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""
+
 
 def _redact_db_error(exc: Exception) -> str:
     return re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:<REDACTED>@", str(exc))
@@ -325,6 +332,14 @@ class StateStore(Protocol):
         """Mark the given interview row IDs as referenced by Pundits."""
         ...
 
+    async def has_boot_marker(self, marker_key: str) -> bool:
+        """Return True if a one-time boot marker has already been recorded."""
+        ...
+
+    async def mark_boot_marker(self, marker_key: str) -> None:
+        """Persist a one-time boot marker idempotently."""
+        ...
+
 
 class MemoryStateStore:
     """
@@ -338,6 +353,7 @@ class MemoryStateStore:
         self._store_text_by_branch: Dict[str, bool] = {}
         self._interviews: List[InterviewRecord] = []
         self._next_interview_id: int = 1
+        self._boot_markers: set[str] = set()
 
     async def ensure_schema(self) -> None:
         return None
@@ -573,6 +589,12 @@ class MemoryStateStore:
             if rec.id in id_set and rec.pundits_used_at is None:
                 self._interviews[idx] = replace(rec, pundits_used_at=now)
 
+    async def has_boot_marker(self, marker_key: str) -> bool:
+        return marker_key in self._boot_markers
+
+    async def mark_boot_marker(self, marker_key: str) -> None:
+        self._boot_markers.add(marker_key)
+
 
 class PostgresStateStore:
     """
@@ -640,6 +662,7 @@ class PostgresStateStore:
                 await cur.execute(HATER_CENTRAL_POSTS_DDL)
                 await cur.execute(PUNDITS_POSTS_DDL)
                 await cur.execute(PLAYER_INTERVIEWS_DDL)
+                await cur.execute(BOOT_MARKERS_DDL)
             await conn.commit()
 
         await self._run_with_retries("ensure_schema", _init)
@@ -1236,6 +1259,36 @@ class PostgresStateStore:
             await conn.commit()
 
         await self._run_with_retries("mark_interviews_used_by_pundits", _update)
+
+    async def has_boot_marker(self, marker_key: str) -> bool:
+        await self.ensure_schema()
+
+        async def _check(conn: psycopg.AsyncConnection[Any]) -> bool:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT 1 FROM commentary_boot_markers WHERE marker_key = %s LIMIT 1",
+                    (marker_key,),
+                )
+                return (await cur.fetchone()) is not None
+
+        return await self._run_with_retries("has_boot_marker", _check)
+
+    async def mark_boot_marker(self, marker_key: str) -> None:
+        await self.ensure_schema()
+
+        async def _insert(conn: psycopg.AsyncConnection[Any]) -> None:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO commentary_boot_markers (marker_key)
+                    VALUES (%s)
+                    ON CONFLICT (marker_key) DO NOTHING
+                    """,
+                    (marker_key,),
+                )
+            await conn.commit()
+
+        await self._run_with_retries("mark_boot_marker", _insert)
 
 
 def build_state_store(state_database_url: str) -> StateStore:

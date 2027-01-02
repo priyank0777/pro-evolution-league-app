@@ -109,7 +109,13 @@ class SchedulerEngine:
                 self._next_run[name] = slot
                 self._failure_streaks[name] = 0
 
-    async def _deliver_result(self, feature_name: str, result: FeatureResult) -> Tuple[int, str]:
+    async def _deliver_result(
+        self,
+        feature_name: str,
+        result: FeatureResult,
+        *,
+        chat_id_override: Optional[int] = None,
+    ) -> Tuple[int, str]:
         if result.image_bytes is not None and result.audio_bytes is not None:
             try:
                 _photo_id, audio_msg_id = await self._telegram_sender.send_photo_with_audio_reply(
@@ -118,6 +124,7 @@ class SchedulerEngine:
                     audio_caption=result.text or None,
                     photo_filename="pundits_poster.png",
                     audio_filename=result.audio_filename,
+                    chat_id_override=chat_id_override,
                 )
                 return audio_msg_id, "photo_audio"
             except Exception as exc:
@@ -126,12 +133,18 @@ class SchedulerEngine:
                     feature_name,
                     exc,
                 )
-                msg_id = await self._telegram_sender.send_message(result.text)
+                msg_id = await self._telegram_sender.send_message(
+                    result.text,
+                    chat_id_override=chat_id_override,
+                )
                 return msg_id, "text"
 
         if result.image_bytes is not None:
             try:
-                msg_id = await self._telegram_sender.send_photo(result.image_bytes)
+                msg_id = await self._telegram_sender.send_photo(
+                    result.image_bytes,
+                    chat_id_override=chat_id_override,
+                )
                 return msg_id, "photo"
             except Exception as exc:
                 logger.warning(
@@ -139,7 +152,10 @@ class SchedulerEngine:
                     feature_name,
                     exc,
                 )
-                msg_id = await self._telegram_sender.send_message(result.text)
+                msg_id = await self._telegram_sender.send_message(
+                    result.text,
+                    chat_id_override=chat_id_override,
+                )
                 return msg_id, "text"
 
         if result.audio_bytes is not None:
@@ -148,6 +164,7 @@ class SchedulerEngine:
                     result.audio_bytes,
                     caption=result.text or None,
                     filename=result.audio_filename,
+                    chat_id_override=chat_id_override,
                 )
                 return msg_id, "audio"
             except Exception as exc:
@@ -156,10 +173,16 @@ class SchedulerEngine:
                     feature_name,
                     exc,
                 )
-                msg_id = await self._telegram_sender.send_message(result.text)
+                msg_id = await self._telegram_sender.send_message(
+                    result.text,
+                    chat_id_override=chat_id_override,
+                )
                 return msg_id, "text"
 
-        msg_id = await self._telegram_sender.send_message(result.text)
+        msg_id = await self._telegram_sender.send_message(
+            result.text,
+            chat_id_override=chat_id_override,
+        )
         return msg_id, "text"
 
     async def run_forever(self) -> None:
@@ -237,6 +260,21 @@ class SchedulerEngine:
                 )
                 return
 
+            dev_chat_id = int(getattr(self._settings, "dev_telegram_chat_id", 0) or 0)
+            dev_marker = f"dev_test:{feature_name}:{dev_chat_id}" if dev_chat_id else ""
+            is_dev_boot_test = bool(
+                dev_chat_id
+                and feature_name in self._boot_pending
+                and not await self._state_store.has_boot_marker(dev_marker)
+            )
+            if feature_name in self._boot_pending and dev_chat_id and not is_dev_boot_test:
+                logger.info(
+                    "Skipping duplicate boot trigger for '%s' (DEV test already sent to %s).",
+                    feature_name,
+                    dev_chat_id,
+                )
+                return
+
             result = await feature.generate(
                 snapshot=snapshot,
                 state_store=self._state_store,
@@ -244,48 +282,63 @@ class SchedulerEngine:
                 now_ist=now_ist,
                 tweet_card_override=self._settings.tweet_card_image_override,
             )
-            msg_id, delivery_mode = await self._deliver_result(feature_name, result)
-            await self._state_store.record_post(
-                PostRecord(
-                    branch=feature.name,
-                    primary_targets=result.primary_targets,
-                    focal_targets=result.focal_targets,
-                    slander_names=result.slander_names,
-                    angle=result.angle,
-                    message_text=result.text,
-                    season_key=snapshot.season_key,
-                    format_style=result.format_style,
-                    matchweek=result.matchweek or snapshot.current_matchweek,
-                    scratchpad=result.scratchpad,
-                    tools_used=result.tools_used,
-                    writer_model=result.writer_model,
-                    delivery_mode=delivery_mode,
-                    telegram_message_id=msg_id,
+            target_chat_override = dev_chat_id if is_dev_boot_test else None
+            msg_id, delivery_mode = await self._deliver_result(
+                feature_name,
+                result,
+                chat_id_override=target_chat_override,
+            )
+            if is_dev_boot_test:
+                await self._state_store.mark_boot_marker(dev_marker)
+                logger.info(
+                    "Posted DEV boot test '%s' to chat=%s message_id=%s mode=%s (cooldowns & interviews untouched).",
+                    feature.name,
+                    dev_chat_id,
+                    msg_id,
+                    delivery_mode,
                 )
-            )
-            if result.used_interview_ids:
-                if feature.name == "hater_central":
-                    await self._state_store.mark_interviews_used_by_hater_central(
-                        result.used_interview_ids
+            else:
+                await self._state_store.record_post(
+                    PostRecord(
+                        branch=feature.name,
+                        primary_targets=result.primary_targets,
+                        focal_targets=result.focal_targets,
+                        slander_names=result.slander_names,
+                        angle=result.angle,
+                        message_text=result.text,
+                        season_key=snapshot.season_key,
+                        format_style=result.format_style,
+                        matchweek=result.matchweek or snapshot.current_matchweek,
+                        scratchpad=result.scratchpad,
+                        tools_used=result.tools_used,
+                        writer_model=result.writer_model,
+                        delivery_mode=delivery_mode,
+                        telegram_message_id=msg_id,
                     )
-                elif feature.name == "pundits":
-                    await self._state_store.mark_interviews_used_by_pundits(
-                        result.used_interview_ids
-                    )
-            self._last_any_post_at = datetime.now(IST)
+                )
+                if result.used_interview_ids:
+                    if feature.name == "hater_central":
+                        await self._state_store.mark_interviews_used_by_hater_central(
+                            result.used_interview_ids
+                        )
+                    elif feature.name == "pundits":
+                        await self._state_store.mark_interviews_used_by_pundits(
+                            result.used_interview_ids
+                        )
+                self._last_any_post_at = datetime.now(IST)
+                logger.info(
+                    "Posted '%s' message_id=%s mode=%s | angle=%s | format=%s | primary=%s | focal=%s | slander=%s | model=%s",
+                    feature.name,
+                    msg_id,
+                    delivery_mode,
+                    result.angle,
+                    result.format_style,
+                    result.primary_targets,
+                    result.focal_targets,
+                    result.slander_names,
+                    result.writer_model,
+                )
             self._failure_streaks[feature_name] = 0
-            logger.info(
-                "Posted '%s' message_id=%s mode=%s | angle=%s | format=%s | primary=%s | focal=%s | slander=%s | model=%s",
-                feature.name,
-                msg_id,
-                delivery_mode,
-                result.angle,
-                result.format_style,
-                result.primary_targets,
-                result.focal_targets,
-                result.slander_names,
-                result.writer_model,
-            )
         except asyncio.CancelledError:
             raise
         except Exception:

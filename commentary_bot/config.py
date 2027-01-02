@@ -151,6 +151,7 @@ class Settings:
     quiet_hours: QuietHoursConfig
     global_min_gap_minutes: int
     inactive_season_poll_hours: float
+    dev_telegram_chat_id: int = 0
     hf_token: str = ""
     hf_tokens: Dict[int, str] = field(default_factory=dict)
     pundit_tts_space_url: str = "https://proudsoda-pundit-voice-studio.hf.space"
@@ -162,6 +163,12 @@ class Settings:
             parsed_chat_id = int(chat_raw) if chat_raw else 0
         except ValueError:
             parsed_chat_id = 0
+
+        dev_chat_raw = _clean_env("DEV_TELEGRAM_CHAT_ID", "0")
+        try:
+            parsed_dev_chat_id = int(dev_chat_raw) if dev_chat_raw else 0
+        except ValueError:
+            parsed_dev_chat_id = 0
 
         quiet_hours = QuietHoursConfig(
             enabled=True,
@@ -184,6 +191,7 @@ class Settings:
         return cls(
             telegram_bot_token=_clean_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=parsed_chat_id,
+            dev_telegram_chat_id=parsed_dev_chat_id,
             league_database_url=_normalize_postgres_url(_clean_env("LEAGUE_DATABASE_URL")),
             state_database_url=_normalize_postgres_url(_clean_env("STATE_DATABASE_URL")),
             gemini_api_keys=_parse_indexed_api_keys(),

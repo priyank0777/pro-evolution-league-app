@@ -682,6 +682,82 @@ class TestHaterCentralInterviewIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turns), 1)
         self.assertEqual(meta["used_interview_ids"], (4,))
 
+    async def test_dev_boot_test_routes_once_to_dev_then_main(self) -> None:
+        from types import SimpleNamespace
+        from commentary_bot.features.base import FeatureResult
+        from commentary_bot.features.models import FeatureSchedule
+        from commentary_bot.scheduler.engine import SchedulerEngine
+
+        class _FakeFeature:
+            name = "hater_central"
+
+            def load_pipeline(self):
+                return SimpleNamespace(
+                    schedule=FeatureSchedule(enabled=True, posts_per_week_min=2, posts_per_week_max=2, min_gap_hours=24.0)
+                )
+
+            def validate_startup(self):
+                return self.load_pipeline()
+
+            async def generate(self, **_kwargs):
+                return FeatureResult(
+                    text="Roast text",
+                    focal_targets=("team:Alpha FC",),
+                    primary_targets=("team:Alpha FC",),
+                    angle="blowout_loss",
+                    format_style="narrative_roast",
+                )
+
+        class _FakeSender:
+            def __init__(self) -> None:
+                self.sent = []
+
+            async def send_message(self, text: str, *, chat_id_override=None, **_kw) -> int:
+                self.sent.append((chat_id_override, text))
+                return 100 + len(self.sent)
+
+        settings = Settings(
+            telegram_bot_token="fake-token",
+            telegram_chat_id=-100111,       # MAIN group
+            dev_telegram_chat_id=-100222,   # DEV group
+            league_database_url="postgresql://unused",
+            state_database_url="",
+            gemini_api_keys={1: "fake-key"},
+            tweet_card_image_override=None,
+            trigger_on_boot=True,
+            quiet_hours=QuietHoursConfig(enabled=False, start_hour_ist=2, end_hour_ist=8),
+            global_min_gap_minutes=60,
+            inactive_season_poll_hours=12.0,
+        )
+        store = MemoryStateStore()
+        sender = _FakeSender()
+        engine = SchedulerEngine(
+            settings=settings,
+            features={"hater_central": _FakeFeature()},  # type: ignore[dict-item]
+            state_store=store,
+            llm_runner=SimpleNamespace(),  # type: ignore[arg-type]
+            telegram_sender=sender,        # type: ignore[arg-type]
+        )
+        engine._init_schedules()
+
+        fake_snap = SimpleNamespace(teams=[1], season_key="sk1", current_matchweek=1)
+        with patch("commentary_bot.scheduler.engine.load_season_snapshot", return_value=fake_snap):
+            # 1) First boot -> goes to DEV group (-100222), does not record post
+            await engine._execute_once("hater_central")
+            self.assertEqual(sender.sent, [(-100222, "Roast text")])
+            self.assertEqual(await store.get_recent_posts("hater_central"), [])
+            self.assertTrue(await store.has_boot_marker("dev_test:hater_central:-100222"))
+
+            # 2) Simulated restart with TRIGGER_ON_BOOT=true -> skips duplicate DEV test
+            engine._init_schedules()
+            await engine._execute_once("hater_central")
+            self.assertEqual(len(sender.sent), 1)
+
+            # 3) Subsequent scheduled run (not in _boot_pending) -> goes to MAIN group (None -> -100111) & records post
+            await engine._execute_once("hater_central")
+            self.assertEqual(sender.sent[1], (None, "Roast text"))
+            self.assertEqual(len(await store.get_recent_posts("hater_central")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
